@@ -1,5 +1,13 @@
 ---
 # Written before the change. The rollback restores exactly this.
+- name: Stop unless the backup folder is a path
+  ansible.builtin.assert:
+    that:
+      - tls_backup_dir is string
+      - tls_backup_dir is match('^/')
+    fail_msg: "tls_backup_dir must be an absolute path (got {{ tls_backup_dir }}). Nothing was changed."
+    quiet: true
+
 - name: Name the backup
   ansible.builtin.set_fact:
     tls_backup_path: "{{ tls_backup_dir }}/{{ tls_run }}-step{{ tls_step }}"

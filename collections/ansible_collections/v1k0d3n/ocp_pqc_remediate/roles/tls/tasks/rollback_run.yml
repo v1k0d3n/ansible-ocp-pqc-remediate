@@ -39,7 +39,7 @@
     tls_wait_seconds: "{{ tls_wait_ingress_minutes | int * 60 }}"
     tls_wait_delay: 10
     tls_wait_args: {check: ingress, name: "{{ tls_rollback.object.name }}", want: "{{ tls_rollback.prev_ingress_min }}"}
-  when: tls_step | string == '1' and tls_rollback.prev_ingress_min
+  when: tls_step | string == '1' and tls_rollback.prev_ingress_min | default('', true) | length > 0
 
 - name: Wait for the new rendered config
   ansible.builtin.include_tasks: wait.yml
@@ -74,7 +74,7 @@
         tls_wait_seconds: 1200
         tls_wait_delay: 15
         tls_wait_args: {check: kas_min, want: "{{ tls_rollback.prev_kas_min }}"}
-      when: tls_rollback.prev_kas_min
+      when: tls_rollback.prev_kas_min | default('', true) | length > 0
 
     - name: Wait for the static pods
       ansible.builtin.include_tasks: wait.yml
