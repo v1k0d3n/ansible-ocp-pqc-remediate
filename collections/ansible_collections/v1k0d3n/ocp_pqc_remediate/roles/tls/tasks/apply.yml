@@ -1,0 +1,43 @@
+---
+# Applies one step:
+#   1. runs the preflight and refuses unless the step is allowed
+#   2. shows the change and tries it with a server-side dry run
+#   3. asks for a typed confirmation
+#   4. saves the exact current state (tls_backup_dir)
+#   5. applies it and waits for the rollout, with time limits
+#   6. checks the result with real TLS handshakes
+# On any failure it stops and says how to undo. It never rolls back by
+# itself: a second change during a failing rollout can make things worse,
+# so that decision stays with you.
+
+- name: Check the options
+  ansible.builtin.assert:
+    that:
+      - tls_step | string in ['1', '2', '3', '4']
+      - tls_patch_existing | length == 0 or tls_step | string in ['2', '3']
+      - tls_patch_existing | length == 0 or not tls_take_ownership | bool
+    fail_msg: >-
+      tls_step must be 1, 2, 3 or 4. tls_patch_existing is for steps 2 and 3
+      and cannot be combined with tls_take_ownership.
+    quiet: true
+
+- name: Run the preflight
+  ansible.builtin.include_tasks: preflight.yml
+
+- name: Decide whether the step may run, step {{ tls_step }}
+  ansible.builtin.set_fact:
+    tls_gate: "{{ tls_preflight | v1k0d3n.ocp_pqc_remediate.tls_gate(tls_step, tls_accept_risks | bool,
+      tls_take_ownership | bool, tls_patch_existing) }}"
+
+- name: Show the decision
+  ansible.builtin.debug:
+    msg: "{{ tls_gate.lines | join('\n') }}"
+
+- name: Stop when the step may not run
+  ansible.builtin.fail:
+    msg: "Step {{ tls_step }} was not applied. Nothing was changed."
+  when: tls_gate.action == 'refuse'
+
+- name: Apply step {{ tls_step }}
+  ansible.builtin.include_tasks: apply_change.yml
+  when: tls_gate.action == 'apply'

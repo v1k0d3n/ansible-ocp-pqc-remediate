@@ -1,0 +1,52 @@
+---
+# Tries TLS 1.2 against each of tls_targets from one control-plane node,
+# with the node's own OpenSSL. One temporary privileged pod (as oc debug
+# node); the namespace is always deleted. Sets tls_handshakes.
+# Needs tls_test_nodes (Node objects) and tls_test_image.
+- name: Choose the node to test from
+  ansible.builtin.set_fact:
+    tls_test_node: "{{ tls_test_nodes | v1k0d3n.ocp_pqc_remediate.tls_test_node }}"
+
+- name: Stop when there is nowhere to test from
+  ansible.builtin.fail:
+    msg: "No Ready control-plane node or helper image to test TLS handshakes from."
+  when: tls_test_node | length == 0 or tls_test_image | default('', true) | length == 0
+
+- name: Test, then always remove the helper namespace
+  vars:
+    tls_node_namespace: "ocp-pqc-tls-verify-{{ tls_run | lower }}"
+  block:
+    - name: Start the helper pod
+      ansible.builtin.include_role:
+        name: v1k0d3n.ocp_pqc_remediate.node_pod
+        tasks_from: start
+      vars:
+        node_pod_namespace: "{{ tls_node_namespace }}"
+        node_pod_node: "{{ tls_test_node }}"
+        node_pod_image: "{{ tls_test_image }}"
+        node_pod_timeout: "{{ tls_pod_timeout }}"
+
+    - name: Try TLS 1.2 against each endpoint
+      kubernetes.core.k8s_exec:
+        namespace: "{{ tls_node_namespace }}"
+        pod: node-helper
+        command: "{{ item.addr | v1k0d3n.ocp_pqc_remediate.tls_handshake_command }}"
+      loop: "{{ tls_targets }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: tls_handshake_exec
+      changed_when: false
+      failed_when: false
+
+    - name: Read the answers
+      ansible.builtin.set_fact:
+        tls_handshakes: "{{ tls_handshake_exec.results | v1k0d3n.ocp_pqc_remediate.tls_handshake_report }}"
+
+  always:
+    - name: Remove the helper namespace
+      ansible.builtin.include_role:
+        name: v1k0d3n.ocp_pqc_remediate.node_pod
+        tasks_from: stop
+      vars:
+        node_pod_namespace: "{{ tls_node_namespace }}"
+        node_pod_timeout: "{{ tls_pod_timeout }}"

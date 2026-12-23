@@ -1,0 +1,11 @@
+---
+# Print the node-level restore of the control-plane TLS profile. Changes nothing.
+#   ansible-playbook tls_break_glass.yml
+#   ansible-playbook tls_break_glass.yml -e tls_backup=tls-backups/<time>-step4
+- name: Print the break-glass restore command
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: v1k0d3n.ocp_pqc_remediate.tls
+      vars:
+        tls_action: break_glass

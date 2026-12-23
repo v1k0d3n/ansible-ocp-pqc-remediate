@@ -8,6 +8,9 @@ __pycache__/
 # etcd backups contain every cluster secret. Never commit them.
 backups/
 
+# State saved by tls-apply: objects from your cluster. Never commit it.
+tls-backups/
+
 # Never commit cluster credentials.
 kubeconfig*
 *.kubeconfig

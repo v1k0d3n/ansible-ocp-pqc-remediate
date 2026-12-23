@@ -1,7 +1,7 @@
-# TLS 1.3 preflight
+# Move a cluster to TLS 1.3
 
-Moving a cluster to TLS 1.3 only (the `Modern` TLS profile) is four changes.
-The preflight tells you which of them can run now, and why not.
+TLS 1.3 only is the `Modern` TLS profile. It is four changes, applied one at
+a time, in order:
 
 | Step | Changes | Effect |
 |---|---|---|
@@ -10,11 +10,52 @@ The preflight tells you which of them can run now, and why not.
 | 3 | Kubelet, control-plane pool | Every node in the pool is drained and rebooted, one at a time |
 | 4 | APIServer (control plane) | The control plane rolls out, then pools whose node files follow the profile reboot |
 
-This version checks. It does not apply the steps yet: use
-[ocp-pqc-upgrades](https://github.com/v1k0d3n/ocp-pqc-upgrades) to apply
-them until they are added here.
+Every step:
 
-## Run it
+1. Runs the preflight and refuses unless the step is allowed.
+2. Shows the change and tries it with a server-side dry run.
+3. Asks you to type a confirmation.
+4. Saves the exact current state in `tls-backups/` (git-ignored).
+5. Applies only the TLS profile field, and waits for the rollout with a time limit.
+6. Tests real TLS handshakes.
+
+If anything fails it stops and prints the rollback command. It never rolls
+back by itself: a second change during a failing rollout can make things
+worse, so that decision stays with you.
+
+## 1. Check your clients
+
+After Step 1, clients of edge and re-encrypt routes need TLS 1.3. After
+Step 4, clients of the API server and OAuth need TLS 1.3.
+
+These cannot do TLS 1.3:
+
+- RHEL 7 and CentOS 7 system tools (OpenSSL 1.0.2): `curl`, Python, Ansible run there
+- Anything built against OpenSSL older than 1.1.1
+- Java 8 older than 8u261
+- Windows 10 and Windows Server 2019 or earlier (Schannel): .NET, PowerShell
+- Go programs built with Go 1.12 or older
+- Load balancers that run HTTPS health checks or re-encrypt to the cluster,
+  TLS-inspecting proxies and firewalls, monitoring, backup and SIEM agents
+
+No cluster log records which TLS version a client used. Test from each
+client host. `OK` means that host's TLS library can do TLS 1.3:
+
+```sh
+# API
+echo | openssl s_client -connect "$(oc whoami --show-server | sed 's#^https://##')" -tls1_3 2>/dev/null \
+  | grep -q 'TLSv1\.3' && echo OK || echo FAIL
+
+# A route: replace the host
+echo | openssl s_client -connect app.apps.example.com:443 -tls1_3 2>/dev/null \
+  | grep -q 'TLSv1\.3' && echo OK || echo FAIL
+```
+
+This tests the host's OpenSSL. An application with its own TLS stack (Java,
+.NET, Go, Node.js) must be checked against the list above. Upgrade or
+replace every client that fails before you continue.
+
+## 2. Run the preflight
 
 ```sh
 just tls-preflight
@@ -22,13 +63,7 @@ just tls-preflight
 
 It changes nothing. Every call is a get, a list or a server-side dry run.
 One temporary pod reads three facts from a control-plane node and is
-removed. To create nothing at all:
-
-```sh
-just tls-preflight -e tls_node_checks=false
-```
-
-## Read the result
+removed (`-e tls_node_checks=false` creates nothing at all).
 
 Each line starts with its level:
 
@@ -38,7 +73,7 @@ Each line starts with its level:
 | `----` | Information |
 | `WARN` | Look at this |
 | `FAIL` | The cluster is not healthy, or something could not be read. No step may run. Fix it and run again |
-| `RISK` | The step can run only after you checked this line and accept it |
+| `RISK` | The step runs only after you checked this line and accept it |
 | `BLOCK` | The step will not run. The line says what to do |
 
 The summary gives each step one status:
@@ -51,35 +86,115 @@ The summary gives each step one status:
 | `RISK` | Has `RISK` lines to check first |
 | `BLOCK` | Has a `BLOCK` line, or the preflight has a `FAIL` |
 
-The command exits non-zero when there is a `FAIL`.
+## 3. Apply steps 1 to 3
 
-## What it checks
-
-1. You have the permissions (`just access-tls` runs only this).
-2. Health: every ClusterOperator Available, not Degraded, not Progressing;
-   every node Ready; every MachineConfigPool updated; control-plane static
-   pods at their latest revision.
-3. Step 1: the IngressController exists, its current profile, a route to
-   test afterwards.
-4. Steps 2 and 3: the pool exists, is not paused, has machines, and no other
-   KubeletConfig would be overridden. PodDisruptionBudgets that would stall a
-   drain.
-5. Step 4: the API load balancer, which pools it reboots, break-glass access
-   on a control-plane node, an etcd backup from the last 24 hours.
-6. Whether GitOps or a policy manages the object and may revert the change.
-7. A server-side dry run of each step.
-
-## Step 4 needs a backup
-
-Step 4 is `RISK` until there is an etcd backup from the last 24 hours:
+For each step, in order:
 
 ```sh
-just etcd-backup
-just tls-preflight
+just tls-dry-run 1     # shows the change, server-side dry run, no change
+just tls-apply 1       # asks, backs up, applies, waits, verifies
 ```
 
-The preflight accepts a verified local copy in `backups/` for this cluster,
-or a snapshot on the control-plane node.
+It ends with `STEP <n> COMPLETE` or `STEP <n> DID NOT COMPLETE`. On the
+second, read the message and decide whether to run the printed rollback
+command.
+
+- **Step 1** changes only the client-facing side of the router. Passthrough
+  routes and router-to-backend (re-encrypt) connections are not changed.
+  More IngressControllers: run it again with `-e tls_ingress_controller=<name>`.
+- **Step 2** is `SKIP` when the pool has no machines (single-node and
+  compact clusters).
+- **Steps 2 and 3** reboot every node of the pool, one at a time. A wait
+  shows `FAILED - RETRYING` for each check: that is one check, not a
+  failure. Watch progress in another terminal with `oc get mcp`.
+
+A step with `RISK` lines runs only with `-e tls_accept_risks=true`, after
+you have checked each line.
+
+## 4. Apply step 4
+
+Step 4 reboots nodes even after Steps 2 and 3. The Machine Config Operator
+renders some node files from the APIServer TLS profile. On 4.22 one is the
+CRI-O metrics proxy static pod, in every pool. The preflight lists every pool
+and file that will change. Plan Step 4 like a node update.
+
+1. Check the clients of the API and OAuth again (section 1): CI systems,
+   automation, monitoring, and everyone's `oc` and `kubectl`.
+2. Take an etcd backup: `just etcd-backup`.
+3. Save the break-glass command. Keep a copy outside the cluster:
+
+   ```sh
+   just tls-break-glass
+   ```
+
+4. Confirm SSH or console access to a control-plane node.
+5. Run the preflight. Read every `RISK` line under Step 4.
+6. Apply:
+
+   ```sh
+   just tls-dry-run 4 -e tls_accept_risks=true
+   just tls-apply 4 -e tls_accept_risks=true
+   ```
+
+## 5. Verify
+
+```sh
+just tls-verify
+```
+
+It tests a real TLS 1.2 handshake against each surface the steps change,
+from one control-plane node, with the node's own OpenSSL. It changes nothing
+except one temporary pod. It exits non-zero unless every endpoint answered
+and rejected TLS 1.2.
+
+| RESULT | Means | Action |
+|---|---|---|
+| `READY (TLS 1.3 only, PQ hybrid)` | Done | None |
+| `TLS 1.3 only, no PQ hybrid yet` | The component's TLS library does not offer ML-KEM yet | Plan the platform update with Red Hat |
+| `ACTION: TLS 1.2 still accepted` | The step for that endpoint is not applied or not rolled out | Check that step |
+| `UNREACHABLE` | Not reachable from the test node | Check the address or network policy |
+| `UNKNOWN` | An unexpected handshake result | Investigate before continuing |
+
+`HYBRID` is the post-quantum hybrid group negotiated over TLS 1.3. It tests
+`X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024`, when the
+node's OpenSSL supports ML-KEM.
+
+For every other endpoint (operators, passthrough routes, workloads) run the
+audit: [ansible-ocp-pqc-compliance](https://github.com/v1k0d3n/ansible-ocp-pqc-compliance).
+
+## Roll back
+
+Undo in reverse order: 4, then 3 and 2, then 1.
+
+```sh
+just tls-rollback 4 -e tls_dry_run=true     # server-side dry run, no change
+just tls-rollback 4                         # asks, restores, waits, checks
+```
+
+- It uses the newest backup of that step that was applied to this cluster.
+  To name one: `-e tls_backup=tls-backups/<folder>`. `just tls-backups` lists them.
+- A profile that was unset before is removed. A profile that was set before
+  gets its exact previous value back.
+- A KubeletConfig the apply created is deleted. An existing one it changed
+  gets its previous value back.
+- Kubelet rollbacks reboot the pool's nodes again.
+- A backup from another cluster is refused.
+
+API unreachable: [BREAK-GLASS.md](BREAK-GLASS.md).
+
+### Manual rollback
+
+Without a backup (for example a change made by hand), return a surface to
+the platform default (`Intermediate`, TLS 1.2 and later) by removing the
+field:
+
+```sh
+oc patch ingresscontroller/<name> -n openshift-ingress-operator --type=json \
+  -p '[{"op":"remove","path":"/spec/tlsSecurityProfile"}]'
+oc patch apiserver cluster --type=json \
+  -p '[{"op":"remove","path":"/spec/tlsSecurityProfile"}]'
+oc delete kubeletconfig tls13-prep-<pool>
+```
 
 ## Settings
 
@@ -90,23 +205,34 @@ Pass with `-e name=value`.
 | `tls_ingress_controller` | `default` | IngressController of Step 1 |
 | `tls_worker_pool` | `worker` | MachineConfigPool of Step 2 |
 | `tls_control_plane_pool` | `master` | MachineConfigPool of Step 3 |
-| `tls_node_checks` | `true` | Start the temporary pod for the node checks |
+| `tls_accept_risks` | `false` | Apply a step that has `RISK` lines |
+| `tls_patch_existing` | none | Steps 2 and 3: add the profile to this existing KubeletConfig |
+| `tls_take_ownership` | `false` | Take over a profile field set by another field manager |
+| `tls_dry_run` | `false` | Show the change and dry-run it. No backup, no change |
+| `tls_confirm` | `false` | Skip the typed confirmation (needed where there is no terminal) |
+| `tls_backup` | newest applied | Rollback: the backup folder to restore |
+| `tls_backup_dir` | `tls-backups/` | Where applies save their state |
+| `tls_node_checks` | `true` | Preflight: start the temporary pod for the node checks |
 | `tls_ignore_operators` | none | ClusterOperators whose state is not held against the cluster |
-| `tls_etcd_backup_dir` | `backups/` | Where to look for local etcd backups |
+| `tls_etcd_backup_dir` | `backups/` | Where the preflight looks for local etcd backups |
+| `tls_wait_ingress_minutes` | `30` | Time limit for the router rollout |
+| `tls_wait_pool_minutes` | 60 + 20 per machine | Time limit for a pool rollout |
+| `tls_wait_control_plane_minutes` | 90 + 20 per machine | Time limit for each control-plane wait |
 
-### An operator that is always degraded
+## An operator that is always degraded
 
 On a cluster with no route to Red Hat, `insights` is often Degraded. To
-check the rest:
+leave it out of the health checks and the final stability wait:
 
 ```sh
 just tls-preflight -e tls_ignore_operators=insights
+just tls-apply 1 -e tls_ignore_operators=insights
 ```
 
 It is listed as `WARN`, never as `PASS`. Separate several names with
-commas. The operators these steps depend on cannot be ignored: authentication, dns,
-etcd, ingress, kube-apiserver, kube-controller-manager, kube-scheduler,
-machine-config, network, openshift-apiserver.
+commas. The operators these steps depend on cannot be ignored:
+authentication, dns, etcd, ingress, kube-apiserver, kube-controller-manager,
+kube-scheduler, machine-config, network, openshift-apiserver.
 
 ## Existing KubeletConfig
 
@@ -115,20 +241,51 @@ same pool: the newest one overrides the others. A new KubeletConfig would
 drop the existing one's settings. The preflight finds them from the live
 MachineConfigs and blocks the step.
 
-- **One existing KubeletConfig on that pool:** the profile must be added to
-  it. The preflight names it (`tls_patch_existing=<name>`; in
-  ocp-pqc-upgrades: `--patch-existing <name>`). If GitOps or a policy
-  manages it, change it at its source, or it is reverted.
-- **Several, or a custom pool with its own KubeletConfig:** the step stays
-  blocked. Add the profile to each KubeletConfig by hand, one at a time,
-  waiting for each pool to finish. Or ask Red Hat support.
+**One existing KubeletConfig on that pool:** add the profile to it. The
+preflight names it:
+
+```sh
+just tls-apply 2 -e tls_patch_existing=<name>
+```
+
+The backup records its previous value, and the rollback restores it. If
+GitOps or a policy manages it (the preflight says so), make the change at
+its source instead. Otherwise it is reverted.
+
+**Several, or a custom pool with its own KubeletConfig:** the step stays
+blocked. Add the profile to each KubeletConfig by hand, one at a time,
+waiting for each pool to finish. Or ask Red Hat support.
 
 ## A profile set by someone else
 
 If another tool or person set the TLS profile field, the dry run reports a
-field-manager conflict and the step is blocked. Confirm nothing will set it
-back before taking it over (`tls_take_ownership=true`; in ocp-pqc-upgrades:
-`--take-ownership`).
+field-manager conflict and the step is blocked. After you confirm nothing
+will set it back:
+
+```sh
+just tls-apply <step> -e tls_take_ownership=true
+```
+
+The backup records the previous value, and the rollback restores it.
+
+## Ansible Automation Platform
+
+| Playbook | Extra variables |
+|---|---|
+| `tls_preflight.yml` | none |
+| `tls_apply.yml` | `tls_step`, `tls_confirm: true`, and `tls_accept_risks: true` when you accept the `RISK` lines |
+| `tls_rollback.yml` | `tls_step`, `tls_confirm: true` |
+| `tls_verify.yml` | none |
+
+Use a cluster-admin "OpenShift or Kubernetes API Bearer Token" credential.
+
+A job's filesystem is discarded when it ends, and the rollback needs the
+state the apply saved. Set `tls_backup_dir` to storage mounted into the
+execution environment. The apply also prints the previous profile, and for
+Step 4 the break-glass command: keep the job output.
+
+Run `tls_apply.yml` with `tls_dry_run: true` first. It shows the preflight
+and the change without making it.
 
 ## Not supported
 
@@ -136,11 +293,3 @@ back before taking it over (`tls_take_ownership=true`; in ocp-pqc-upgrades:
   control-plane TLS are set on the HostedCluster and NodePool.
 - Managed OpenShift (OSD, ROSA, ARO): steps 2 to 4 are `RISK`. Confirm with
   the provider first.
-
-## Ansible Automation Platform
-
-Job template: playbook `tls_preflight.yml`, a cluster-admin "OpenShift or
-Kubernetes API Bearer Token" credential. The job fails when there is a
-`FAIL`. Local etcd backups are not visible to a job unless
-`tls_etcd_backup_dir` points at mounted storage; the snapshot on the node
-is still found.

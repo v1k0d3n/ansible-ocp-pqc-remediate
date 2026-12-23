@@ -1,8 +1,8 @@
 ---
 - name: Check tls_action
   ansible.builtin.assert:
-    that: tls_action in ['preflight']
-    fail_msg: "tls_action must be preflight (got {{ tls_action }})"
+    that: tls_action in ['preflight', 'apply', 'rollback', 'verify', 'break_glass']
+    fail_msg: "tls_action must be preflight, apply, rollback, verify or break_glass (got {{ tls_action }})"
     quiet: true
 
 - name: Run the {{ tls_action }}

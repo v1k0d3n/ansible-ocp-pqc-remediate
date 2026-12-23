@@ -26,8 +26,12 @@ ITEMS='#Start here
 7|verify-backup|Check the newest backup against its checksums
 #TLS 1.3
 8|tls-preflight|Check whether each TLS 1.3 step can run (changes nothing)
+9|tls-dry-run|Show what a step would change (dry run, changes nothing)
+10|tls-apply|Apply one step (asks first, backs up, waits, verifies)
+11|tls-verify|Test TLS handshakes on every changed surface (changes nothing)
+12|tls-rollback|Undo one step from its backup (asks first)
 #Develop
-9|check|Run the fast CI checks (tests, lint, public-safety)'
+13|check|Run the fast CI checks (tests, lint, public-safety)'
 
 while true; do
   echo
@@ -47,8 +51,15 @@ while true; do
     *)
       recipe=$(echo "$ITEMS" | awk -F'|' -v k="$choice" '$1 == k {print $2}')
       if [[ -z $recipe ]]; then echo "No option $choice"; continue; fi
-      echo "${dim}\$ just $recipe${off}"
-      just "$recipe"
+      step=""
+      case "$recipe" in
+        tls-dry-run|tls-apply|tls-rollback)
+          printf 'Step (1 ingress, 2 compute kubelets, 3 control-plane kubelets, 4 control plane): '; read -r step
+          if [[ ! $step =~ ^[1-4]$ ]]; then echo "No step $step"; continue; fi ;;
+      esac
+      echo "${dim}\$ just $recipe${step:+ $step}${off}"
+      # shellcheck disable=SC2086
+      just "$recipe" $step
       printf '\n%sPress Enter for the menu%s' "$dim" "$off"; read -r _ ;;
   esac
 done

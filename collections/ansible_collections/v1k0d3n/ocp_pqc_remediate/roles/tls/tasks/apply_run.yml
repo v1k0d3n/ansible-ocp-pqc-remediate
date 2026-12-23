@@ -1,0 +1,88 @@
+---
+- name: Apply, wait and verify. On failure, say how to undo
+  block:
+    - name: Apply the change
+      block:
+        - name: Apply with server-side apply, only the TLS profile, step {{ tls_step }}
+          kubernetes.core.k8s:
+            state: present
+            apply: true
+            server_side_apply:
+              field_manager: "{{ tls_field_manager }}"
+              force_conflicts: "{{ tls_take_ownership | bool }}"
+            definition: "{{ tls_change.definition }}"
+          when: tls_change.mode == 'ssa'
+
+        - name: Add the profile to KubeletConfig {{ tls_change.object.name }}
+          kubernetes.core.k8s_json_patch:
+            api_version: "{{ tls_change.object.api_version }}"
+            kind: "{{ tls_change.object.kind }}"
+            name: "{{ tls_change.object.name }}"
+            patch: "{{ tls_change.patch }}"
+          when: tls_change.mode == 'patch'
+
+      rescue:
+        # The request may have reached the server even though it reported an error.
+        - name: Read the object after the failed request
+          kubernetes.core.k8s_info:
+            api_version: "{{ tls_change.object.api_version }}"
+            kind: "{{ tls_change.object.kind }}"
+            name: "{{ tls_change.object.name }}"
+            namespace: "{{ tls_change.object.namespace | default(omit, true) }}"
+          register: tls_after_failure
+          failed_when: false
+
+        - name: Record whether the object is unchanged
+          ansible.builtin.set_fact:
+            tls_rejected: "{{ tls_after_failure.resources is defined
+              and (tls_change | v1k0d3n.ocp_pqc_remediate.tls_object_unchanged(tls_after_failure.resources)) }}"
+            tls_request_error: "{{ ansible_failed_result.msg | default('the request failed') }}"
+
+        - name: Mark the backup applied (the object may have changed)
+          ansible.builtin.copy:
+            dest: "{{ tls_backup_path }}/applied"
+            content: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }} (request reported an error)\n"
+            mode: "0600"
+          when: not tls_rejected | bool
+
+        - name: Stop after the failed request
+          ansible.builtin.fail:
+            msg: >-
+              {{ 'The server rejected the change; the object is unchanged.' if tls_rejected | bool else
+                 'The request reported an error, but the object may have changed.' }}
+              Cause: {{ tls_request_error }}
+
+    - name: Mark the backup applied
+      ansible.builtin.copy:
+        dest: "{{ tls_backup_path }}/applied"
+        content: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}\n"
+        mode: "0600"
+
+    - name: Wait for the rollout
+      ansible.builtin.include_tasks: apply_wait.yml
+
+    - name: Verify
+      ansible.builtin.include_tasks: apply_verify.yml
+
+  rescue:
+    - name: Say that nothing changed, then fail
+      ansible.builtin.fail:
+        msg: >-
+          STEP {{ tls_step }} WAS NOT APPLIED. {{ ansible_failed_result.msg | default('') }}
+          Backup kept (not marked applied): {{ tls_backup_path }}
+      when: tls_rejected | default(false) | bool
+
+    - name: Say how to undo, then fail
+      ansible.builtin.fail:
+        msg: >-
+          STEP {{ tls_step }} DID NOT COMPLETE:
+          {{ ansible_failed_result.detail | default(ansible_failed_result.msg | default('a task failed')) }}.
+          Nothing was rolled back automatically.
+          Inspect: oc get co; oc get mcp; oc get nodes.
+          Undo: just tls-rollback {{ tls_step }} -e tls_backup={{ tls_backup_path }}
+          {{ ('Break-glass (API unreachable): ' ~ tls_backup_path ~ '/break-glass.txt and docs/BREAK-GLASS.md')
+             if tls_step | string == '4' else '' }}
+
+- name: Show the result
+  ansible.builtin.debug:
+    msg: "STEP {{ tls_step }} COMPLETE. Backup: {{ tls_backup_path }}"

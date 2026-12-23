@@ -86,6 +86,36 @@ verify-backup run="":
 tls-preflight *args: _venv
     {{ play }} tls_preflight.yml "$@"
 
+# Show what a step would change and try it with a server-side dry run (changes nothing): just tls-dry-run 1
+[group('tls 1.3')]
+tls-dry-run step *args: _venv
+    {{ play }} tls_apply.yml -e tls_step="$1" -e tls_dry_run=true "${@:2}"
+
+# Apply one step, 1 to 4 (asks first, backs up, applies, waits, verifies): just tls-apply 1
+[group('tls 1.3')]
+tls-apply step *args: _venv
+    {{ play }} tls_apply.yml -e tls_step="$1" "${@:2}"
+
+# Test real TLS handshakes on every surface the steps change (changes nothing)
+[group('tls 1.3')]
+tls-verify *args: _venv
+    {{ play }} tls_verify.yml "$@"
+
+# Undo one step from its backup (asks first): just tls-rollback 1
+[group('tls 1.3')]
+tls-rollback step *args: _venv
+    {{ play }} tls_rollback.yml -e tls_step="$1" "${@:2}"
+
+# Print the node-level restore of the control-plane TLS profile (changes nothing)
+[group('tls 1.3')]
+tls-break-glass *args: _venv
+    {{ play }} tls_break_glass.yml "$@"
+
+# List the states saved by tls-apply
+[group('tls 1.3')]
+tls-backups:
+    @ls -1 tls-backups 2>/dev/null || echo "No TLS backups yet: just tls-apply <step>"
+
 # Unit tests
 [group('develop')]
 test: _venv
@@ -113,7 +143,7 @@ public-safe:
 # The fast CI checks (CI also runs sanity)
 [group('develop')]
 check: public-safe test lint
-    {{ play }} --syntax-check access_check.yml etcd_backup.yml tls_preflight.yml
+    {{ play }} --syntax-check access_check.yml etcd_backup.yml tls_preflight.yml tls_apply.yml tls_rollback.yml tls_verify.yml tls_break_glass.yml
 
 # Install dev tools too (lint, tests)
 [group('develop')]

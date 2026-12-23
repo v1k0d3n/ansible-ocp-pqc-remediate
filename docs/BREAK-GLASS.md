@@ -1,7 +1,7 @@
 # Break-glass recovery
 
 Use this when the API cannot be reached after a control-plane TLS change
-(Step 4) and the normal rollback cannot run.
+(Step 4) and `just tls-rollback 4` cannot run.
 
 ## Before a control-plane change
 
@@ -11,10 +11,19 @@ Use this when the API cannot be reached after a control-plane TLS change
 3. Confirm SSH or console access to a control-plane node.
 4. Run `just tls-preflight`. It confirms the recovery kubeconfig is on a
    control-plane node.
-5. Write down the current profile. Empty output means unset:
+5. Save the break-glass command for your cluster. Keep it outside the
+   cluster:
 
    ```sh
-   oc get apiserver cluster -o jsonpath='{.spec.tlsSecurityProfile}'
+   just tls-break-glass
+   ```
+
+   `just tls-apply 4` also writes it to
+   `tls-backups/<time>-step4/break-glass.txt`. After Step 4, with the API
+   unreachable, print it from that backup (needs no API access):
+
+   ```sh
+   just tls-break-glass -e tls_backup=tls-backups/<time>-step4
    ```
 
 ## `oc` cannot reach the API after the change
@@ -22,12 +31,13 @@ Use this when the API cannot be reached after a control-plane TLS change
 1. **Wait 10 minutes.** The API restarts during the rollout. On a
    single-node cluster it is unavailable for several minutes at a time.
 2. Try the installer kubeconfig:
-   `oc --kubeconfig <install-dir>/auth/kubeconfig get co`. If it works, roll
-   back from there.
+   `oc --kubeconfig <install-dir>/auth/kubeconfig get co`. If it works, run
+   `KUBECONFIG=<install-dir>/auth/kubeconfig just tls-rollback 4`.
 3. If your client cannot do TLS 1.3 (very old `oc` or `kubectl`, a RHEL 7
-   host), use a current `oc` from a current host.
-4. If nothing outside the cluster reaches the API, restore the profile on a
-   control-plane node:
+   host), use a current `oc` from a current host. Then run
+   `just tls-rollback 4`.
+4. If nothing outside the cluster reaches the API, run the saved break-glass
+   command on a control-plane node:
 
    ```sh
    ssh core@<control-plane-node>
@@ -35,13 +45,14 @@ Use this when the API cannot be reached after a control-plane TLS change
    export KUBECONFIG=/etc/kubernetes/static-pod-resources/kube-apiserver-certs/secrets/node-kubeconfigs/localhost-recovery.kubeconfig
    ```
 
-   The profile was unset before:
+   Then the `oc patch` line from the break-glass command. If the profile
+   was unset before:
 
    ```sh
    oc patch apiserver cluster --type=json -p '[{"op":"remove","path":"/spec/tlsSecurityProfile"}]'
    ```
 
-   The profile had a value before (put the value you wrote down in place of
+   If it had a value before (the break-glass command has it in place of
    `<previous>`):
 
    ```sh
@@ -63,9 +74,9 @@ Use this when the API cannot be reached after a control-plane TLS change
 1. `oc get mcp` and `oc get nodes`. The Machine Config Operator updates one
    node at a time and stops when a node fails, so the other nodes keep
    running.
-2. Roll the kubelet step back.
+2. `just tls-rollback 2` (or `3`).
 3. If the node stays `NotReady`, open a Red Hat support case.
 
 ## Routes fail after the ingress change
 
-The API is not affected. Roll the ingress step back.
+The API is not affected. `just tls-rollback 1`.

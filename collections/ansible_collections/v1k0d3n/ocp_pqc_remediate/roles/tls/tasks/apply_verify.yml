@@ -1,0 +1,51 @@
+---
+- name: Read the result (read-only)
+  kubernetes.core.k8s_info:
+    api_version: "{{ item.api_version }}"
+    kind: "{{ item.kind }}"
+    name: "{{ item.name | default(omit) }}"
+    namespace: "{{ item.namespace | default(omit, true) }}"
+  loop:
+    - "{{ tls_change.object | combine({'key': 'target'}) }}"
+    - {key: nodes, api_version: v1, kind: Node}
+    - {key: infrastructure, api_version: config.openshift.io/v1, kind: Infrastructure, name: cluster}
+  loop_control:
+    label: "{{ item.kind }}{{ '/' ~ item.name if item.name is defined else '' }}"
+  register: tls_after_reads
+
+- name: Keep the result
+  ansible.builtin.set_fact:
+    tls_after: "{{ dict(tls_after_reads.results | map(attribute='item.key') | zip(tls_after_reads.results | map(attribute='resources'))) }}"
+
+- name: Stop unless the profile is still Modern
+  ansible.builtin.assert:
+    that: (tls_after.target | first | default({})).spec.tlsSecurityProfile.type | default('') == 'Modern'
+    fail_msg: "{{ tls_change.object.kind }} {{ tls_change.object.name }} is not Modern: it was reverted or never set"
+    success_msg: "PASS  {{ tls_change.object.kind }} {{ tls_change.object.name }} profile is Modern (not reverted)"
+
+- name: Choose where to test
+  ansible.builtin.set_fact:
+    tls_targets: "{{ tls_step | v1k0d3n.ocp_pqc_remediate.tls_step_targets(tls_after.nodes, tls_change.pools,
+      tls_after.infrastructure, tls_preflight.probe_host) }}"
+    tls_test_nodes: "{{ tls_after.nodes }}"
+    tls_test_image: "{{ tls_requests.image | default('', true) }}"
+
+- name: Say that this step has nothing to test
+  ansible.builtin.debug:
+    msg: "No handshake target for this step. Run: just tls-verify"
+  when: tls_targets | length == 0
+
+- name: Test real TLS handshakes
+  when: tls_targets | length > 0
+  block:
+    - name: Run the handshakes
+      ansible.builtin.include_tasks: handshakes.yml
+
+    - name: Show the handshakes
+      ansible.builtin.debug:
+        msg: "{{ tls_handshakes.lines | join('\n') }}"
+
+    - name: Stop unless every endpoint rejected TLS 1.2
+      ansible.builtin.fail:
+        msg: "verification failed: an endpoint of this step did not reject TLS 1.2 (see the table above)"
+      when: not tls_handshakes.ok

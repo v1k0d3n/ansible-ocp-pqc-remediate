@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.0
+
+Apply, verify and rollback of the TLS 1.3 change, ported from
+ocp-pqc-upgrades.
+
+- `tls_apply.yml` (`just tls-apply <step>`, `just tls-dry-run <step>`): runs
+  the preflight, shows the change, tries it with a server-side dry run, asks
+  for a typed confirmation, saves the exact previous state, applies only the
+  TLS profile field, waits for the rollout with a time limit, and tests real
+  TLS handshakes. A failure stops and prints the rollback command. Nothing
+  rolls back by itself.
+- `tls_rollback.yml` (`just tls-rollback <step>`): restores the saved state.
+  A profile that was unset is removed, one that was set gets its exact value
+  back, a KubeletConfig the apply created is deleted. Refuses a backup from
+  another cluster or another step.
+- `tls_verify.yml` (`just tls-verify`): TLS 1.2 and post-quantum hybrid
+  handshakes against every surface the steps change.
+- `tls_break_glass.yml` (`just tls-break-glass`): prints the node-level
+  restore of the control-plane profile. Needs no API access with a backup.
+- `tls_rollout` module: one read-only check of a rollout, for the waits. An
+  unreachable API counts as "still running", not as a failure.
+- `tls_patch_existing` and `tls_take_ownership` now work: add the profile
+  to an existing KubeletConfig, or take over a field another manager set.
+- New over the original: one playbook run instead of a dry-run and a second
+  call; `tls_confirm` for runs without a terminal; `tls_ignore_operators`
+  also applies to the final stability wait.
+
 ## 0.2.0
 
 The preflight for the TLS 1.3 change, ported from ocp-pqc-upgrades.

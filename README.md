@@ -9,9 +9,8 @@ the read-only audit. The audit tells you what to fix. This project changes
 the cluster, so it needs cluster-admin, and every playbook shows its plan
 and asks before it changes anything.
 
-Version 0.2.0: etcd backup, and the preflight for the TLS 1.3 change.
-Applying and rolling back the TLS change come next. Until then, apply it
-with [ocp-pqc-upgrades](https://github.com/v1k0d3n/ocp-pqc-upgrades).
+Version 0.3.0: etcd backup, and the TLS 1.3 change with preflight, apply,
+verify and rollback. It is not 1.0 yet: run it on a test cluster first.
 
 ## Take an etcd backup
 
@@ -36,15 +35,29 @@ just verify-backup                         # checks the local copy
 The backup lands in `backups/<run>/` and also stays on the node. It holds
 every cluster secret: move it to encrypted storage.
 
-## Check before the TLS 1.3 change
+## Move the cluster to TLS 1.3
+
+Four steps, one at a time, in order: 1 ingress, 2 compute kubelets,
+3 control-plane kubelets, 4 control plane. Steps 2 to 4 reboot nodes.
+Read [docs/TLS.md](docs/TLS.md) before the first one.
 
 ```sh
-just tls-preflight
+just tls-preflight        # which steps can run, and why not (changes nothing)
+just tls-dry-run 1        # shows the change, server-side dry run (changes nothing)
+just tls-apply 1          # asks, backs up, applies, waits, verifies
+just tls-verify           # tests real TLS handshakes (changes nothing)
 ```
 
-It changes nothing. It tells you which of the four steps can run now
-(`READY`), which need a decision from you (`RISK`), and which will not run
-and why (`BLOCK`). See [docs/TLS.md](docs/TLS.md).
+Repeat the dry run and the apply for steps 2, 3 and 4.
+
+Undo a step, newest first:
+
+```sh
+just tls-rollback 1       # asks, restores the saved state, waits
+```
+
+A failed step stops and prints the rollback command. Nothing rolls back by
+itself.
 
 Run `just` on its own for a menu.
 
@@ -53,7 +66,7 @@ Run `just` on its own for a menu.
 | To | Read |
 |---|---|
 | Understand the backup, its options, AAP, restore | [docs/ETCD-BACKUP.md](docs/ETCD-BACKUP.md) |
-| Read the preflight, its settings, existing KubeletConfigs | [docs/TLS.md](docs/TLS.md) |
+| Apply, verify and roll back the TLS 1.3 change, its settings, AAP | [docs/TLS.md](docs/TLS.md) |
 | Recover when the API is unreachable after a change | [docs/BREAK-GLASS.md](docs/BREAK-GLASS.md) |
 | Develop or run the checks | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
 

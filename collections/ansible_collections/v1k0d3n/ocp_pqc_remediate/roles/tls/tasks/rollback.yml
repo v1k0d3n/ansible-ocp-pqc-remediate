@@ -1,0 +1,125 @@
+---
+# Restores the exact state saved by the apply of one step:
+#   TLS profile set before   -> that exact value is put back
+#   TLS profile unset before -> the field is removed
+#   KubeletConfig created by the apply -> it is deleted
+# Uses only backups from the cluster you are logged in to.
+# Undo in reverse order: 4, then 3 and 2, then 1.
+
+- name: Check the options
+  ansible.builtin.assert:
+    that: tls_step | string in ['1', '2', '3', '4']
+    fail_msg: tls_step must be 1, 2, 3 or 4.
+    quiet: true
+
+- name: Check the settings
+  ansible.builtin.include_tasks: params.yml
+
+- name: Read the cluster ID (read-only)
+  kubernetes.core.k8s_info:
+    api_version: config.openshift.io/v1
+    kind: ClusterVersion
+    name: version
+  register: tls_cv
+
+- name: Stop when the cluster ID cannot be read
+  ansible.builtin.assert:
+    that: (tls_cv.resources | first | default({})).spec.clusterID | default('') | length > 0
+    fail_msg: Could not read the cluster ID. If the API is unreachable, see docs/BREAK-GLASS.md.
+    quiet: true
+
+- name: Find the backup
+  ansible.builtin.include_tasks: find_backup.yml
+  vars:
+    tls_find_step: "{{ tls_step }}"
+    tls_find_cluster: "{{ (tls_cv.resources | first).spec.clusterID }}"
+
+- name: Stop when there is no backup
+  ansible.builtin.fail:
+    msg: >-
+      {{ ('No saved state in ' ~ tls_backup) if tls_backup | length > 0 else
+         ('No applied backup of step ' ~ tls_step ~ ' for cluster ' ~ (tls_cv.resources | first).spec.clusterID
+          ~ ' in ' ~ tls_backup_dir) }}.
+      Use the manual rollback in docs/TLS.md.
+  when: tls_backup_entry.state is not defined
+
+- name: Read the current state (read-only)
+  kubernetes.core.k8s_info:
+    api_version: "{{ item.api_version }}"
+    kind: "{{ item.kind }}"
+    name: "{{ item.name | default(omit) }}"
+    namespace: "{{ item.namespace | default(omit, true) }}"
+  loop:
+    - "{{ {'api_version': tls_backup_entry.state.object.api_version | default('v1'),
+      'kind': tls_backup_entry.state.object.kind | default('ConfigMap'),
+      'name': tls_backup_entry.state.object.name | default('none'),
+      'namespace': tls_backup_entry.state.object.namespace | default(none), 'key': 'target'} }}"
+    - {key: pools, api_version: machineconfiguration.openshift.io/v1, kind: MachineConfigPool}
+    - {key: kubeapiserver, api_version: operator.openshift.io/v1, kind: KubeAPIServer, name: cluster}
+  loop_control:
+    label: "{{ item.kind }}{{ '/' ~ item.name if item.name is defined else '' }}"
+  register: tls_now_reads
+
+- name: Plan the rollback
+  ansible.builtin.set_fact:
+    tls_now: "{{ dict(tls_now_reads.results | map(attribute='item.key') | zip(tls_now_reads.results | map(attribute='resources'))) }}"
+    tls_rollback: "{{ tls_backup_entry.state | v1k0d3n.ocp_pqc_remediate.tls_rollback_plan(tls_step,
+      (tls_cv.resources | first).spec.clusterID, tls_now_reads.results[0].resources, tls_backup_entry.applied) }}"
+
+- name: Show the rollback
+  ansible.builtin.debug:
+    msg: "{{ (['Rollback of step ' ~ tls_step ~ ' from ' ~ tls_backup_entry.path ~ ' (taken ' ~ (tls_backup_entry.state.time | default('?')) ~ ')']
+      + tls_rollback.lines + tls_rollback.problems | map('regex_replace', '^', 'PROBLEM: ') | list) | join('\n') }}"
+
+- name: Stop when the backup cannot be used
+  ansible.builtin.fail:
+    msg: "{{ tls_rollback.problems | join('; ') }}. Nothing was changed."
+  when: tls_rollback.problems | length > 0
+
+- name: Roll back
+  when: tls_rollback.action != 'nothing'
+  block:
+    # The dry runs have a literal check_mode: they can never change the cluster.
+    - name: Dry run of deleting the KubeletConfig (server-side; changes nothing)
+      kubernetes.core.k8s:
+        state: absent
+        api_version: "{{ tls_rollback.object.api_version }}"
+        kind: "{{ tls_rollback.object.kind }}"
+        name: "{{ tls_rollback.object.name }}"
+      check_mode: true
+      changed_when: false
+      when: tls_rollback.action == 'delete'
+
+    - name: Dry run of restoring the profile (server-side; changes nothing)
+      kubernetes.core.k8s_json_patch:
+        api_version: "{{ tls_rollback.object.api_version }}"
+        kind: "{{ tls_rollback.object.kind }}"
+        name: "{{ tls_rollback.object.name }}"
+        namespace: "{{ tls_rollback.object.namespace | default(omit, true) }}"
+        patch: "{{ tls_rollback.patch }}"
+      check_mode: true
+      changed_when: false
+      when: tls_rollback.action == 'patch'
+
+    - name: Say that the dry run passed
+      ansible.builtin.debug:
+        msg: Dry run OK. Nothing was changed.
+      when: tls_dry_run | bool
+
+    - name: Change the cluster
+      when: not tls_dry_run | bool
+      block:
+        - name: Ask for confirmation
+          ansible.builtin.pause:
+            prompt: 'Type "rollback step {{ tls_step }}" to change the cluster. Anything else stops'
+          register: tls_typed
+          when: not tls_confirm | bool
+
+        - name: Stop unless confirmed
+          ansible.builtin.assert:
+            that: tls_confirm | bool or tls_typed.user_input | default('') == 'rollback step ' ~ tls_step
+            fail_msg: Not confirmed. Nothing was changed. (Where there is no terminal, set tls_confirm=true.)
+            quiet: true
+
+        - name: Restore
+          ansible.builtin.include_tasks: rollback_run.yml

@@ -83,7 +83,7 @@ jobs:
       - name: Unit tests
         run: .venv/bin/pytest
       - name: Syntax check
-        run: .venv/bin/ansible-playbook --syntax-check access_check.yml etcd_backup.yml tls_preflight.yml
+        run: .venv/bin/ansible-playbook --syntax-check access_check.yml etcd_backup.yml tls_preflight.yml tls_apply.yml tls_rollback.yml tls_verify.yml tls_break_glass.yml
       - name: ansible-test sanity
         run: |
           ln -sfn ../../.ansible/collections/ansible_collections/kubernetes collections/ansible_collections/kubernetes

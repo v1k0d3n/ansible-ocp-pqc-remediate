@@ -1,0 +1,29 @@
+---
+# Sets tls_backup_entry: {path, state, applied} of the backup to use, or
+# leaves it empty. tls_backup names one; otherwise the newest applied backup
+# of tls_find_step for cluster tls_find_cluster.
+- name: Find the saved states
+  ansible.builtin.find:
+    paths: "{{ tls_find_dir }}"
+    patterns: "state.json,applied"
+    recurse: true
+    depth: "{{ 1 if tls_backup | length > 0 else 2 }}"
+  register: tls_state_files
+  vars:
+    tls_find_dir: "{{ (tls_backup if tls_backup is match('^/') else playbook_dir ~ '/' ~ tls_backup)
+      if tls_backup | length > 0 else tls_backup_dir }}"
+
+- name: Read each saved state
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop: "{{ tls_state_files.files | map(attribute='path') | select('match', '.*/state\\.json$') | list }}"
+  register: tls_state_reads
+
+- name: Choose the backup
+  ansible.builtin.set_fact:
+    tls_backup_entry: "{{ (tls_saved | first | default({})) if tls_backup | length > 0 else
+      (tls_saved | selectattr('path', 'eq', tls_newest) | first | default({})) }}"
+  vars:
+    tls_markers: "{{ tls_state_files.files | map(attribute='path') | select('match', '.*/applied$') | list }}"
+    tls_saved: "{{ tls_state_reads.results | v1k0d3n.ocp_pqc_remediate.tls_saved_backups(tls_markers) }}"
+    tls_newest: "{{ tls_saved | v1k0d3n.ocp_pqc_remediate.tls_latest_backup(tls_find_step, tls_find_cluster) | default('', true) }}"

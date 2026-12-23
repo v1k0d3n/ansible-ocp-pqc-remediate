@@ -1,0 +1,111 @@
+---
+- name: Record what the wait compares against
+  ansible.builtin.set_fact:
+    tls_rendered_before: "{{ dict(tls_now.pools | map(attribute='metadata.name') | zip(tls_now.pools | map(attribute='spec.configuration.name'))) }}"
+    tls_kas_revision_before: "{{ (tls_now.kubeapiserver | first | default({})).status.latestAvailableRevision | default(-1) }}"
+    tls_machines: "{{ tls_now.pools | selectattr('metadata.name', 'in', tls_rollback.pools if tls_step | string in ['2', '3']
+      else tls_now.pools | map(attribute='metadata.name') | list) | map(attribute='status.machineCount') | map('int') | sum }}"
+
+- name: Stop when the control-plane revision cannot be read
+  ansible.builtin.assert:
+    that: tls_kas_revision_before | int >= 0
+    fail_msg: Could not read the kube-apiserver revision. Nothing was changed.
+    quiet: true
+  when: tls_step | string == '4'
+
+- name: Delete the KubeletConfig the apply created, {{ tls_rollback.object.name }}
+  kubernetes.core.k8s:
+    state: absent
+    api_version: "{{ tls_rollback.object.api_version }}"
+    kind: "{{ tls_rollback.object.kind }}"
+    name: "{{ tls_rollback.object.name }}"
+  when: tls_rollback.action == 'delete'
+
+- name: Restore the profile of {{ tls_rollback.object.kind ~ '/' ~ tls_rollback.object.name }}
+  kubernetes.core.k8s_json_patch:
+    api_version: "{{ tls_rollback.object.api_version }}"
+    kind: "{{ tls_rollback.object.kind }}"
+    name: "{{ tls_rollback.object.name }}"
+    namespace: "{{ tls_rollback.object.namespace | default(omit, true) }}"
+    patch: "{{ tls_rollback.patch }}"
+  when: tls_rollback.action == 'patch'
+
+# Step 1. If the APIServer profile changed since the backup, the router
+# follows it and does not return to the saved minimum: that is expected.
+- name: Wait for the router
+  ansible.builtin.include_tasks: wait.yml
+  vars:
+    tls_wait_title: "router for {{ tls_rollback.object.name }} back on {{ tls_rollback.prev_ingress_min }}"
+    tls_wait_seconds: "{{ tls_wait_ingress_minutes | int * 60 }}"
+    tls_wait_delay: 10
+    tls_wait_args: {check: ingress, name: "{{ tls_rollback.object.name }}", want: "{{ tls_rollback.prev_ingress_min }}"}
+  when: tls_step | string == '1' and tls_rollback.prev_ingress_min
+
+- name: Wait for the new rendered config
+  ansible.builtin.include_tasks: wait.yml
+  vars:
+    tls_wait_title: "new rendered config for pool {{ tls_pool }}"
+    tls_wait_seconds: 900
+    tls_wait_delay: 10
+    tls_wait_args: {check: rendered, pool: "{{ tls_pool }}", previous: "{{ tls_rendered_before[tls_pool] | default('') }}"}
+  loop: "{{ tls_rollback.pools }}"
+  loop_control:
+    loop_var: tls_pool
+  when: tls_step | string in ['2', '3']
+
+- name: Wait for the pools
+  ansible.builtin.include_tasks: wait.yml
+  vars:
+    tls_wait_title: "pools {{ tls_rollback.pools | join(', ') }} updated"
+    tls_wait_seconds: "{{ tls_machines | v1k0d3n.ocp_pqc_remediate.tls_wait_seconds('pool', tls_wait_pool_minutes) }}"
+    tls_wait_delay: 30
+    tls_wait_args: {check: pools, pools: "{{ tls_rollback.pools }}"}
+  when: tls_step | string in ['2', '3']
+
+- name: Wait for the control plane
+  when: tls_step | string == '4'
+  vars:
+    tls_limit: "{{ tls_machines | v1k0d3n.ocp_pqc_remediate.tls_wait_seconds('control_plane', tls_wait_control_plane_minutes) }}"
+  block:
+    - name: Wait for kube-apiserver to observe the restored minimum
+      ansible.builtin.include_tasks: wait.yml
+      vars:
+        tls_wait_title: "kube-apiserver observes {{ tls_rollback.prev_kas_min }}"
+        tls_wait_seconds: 1200
+        tls_wait_delay: 15
+        tls_wait_args: {check: kas_min, want: "{{ tls_rollback.prev_kas_min }}"}
+      when: tls_rollback.prev_kas_min
+
+    - name: Wait for the static pods
+      ansible.builtin.include_tasks: wait.yml
+      vars:
+        tls_wait_title: control-plane static pods on the new revision
+        tls_wait_seconds: "{{ tls_limit }}"
+        tls_wait_delay: 30
+        tls_wait_args: {check: static_pods, before: "{{ tls_kas_revision_before }}"}
+
+    - name: Wait for the cluster to stay stable
+      ansible.builtin.include_tasks: wait.yml
+      vars:
+        tls_wait_title: cluster stable for 5 minutes
+        tls_wait_seconds: "{{ tls_limit }}"
+        tls_wait_delay: 30
+        tls_wait_args: {check: stable, hold_seconds: 300}
+
+- name: Read the result (read-only)
+  kubernetes.core.k8s_info:
+    api_version: "{{ tls_rollback.object.api_version }}"
+    kind: "{{ tls_rollback.object.kind }}"
+    name: "{{ tls_rollback.object.name }}"
+    namespace: "{{ tls_rollback.object.namespace | default(omit, true) }}"
+  register: tls_after
+
+- name: Stop unless the saved state is back
+  ansible.builtin.fail:
+    msg: "{{ tls_rollback | v1k0d3n.ocp_pqc_remediate.tls_rollback_check(tls_after.resources) }}"
+  when: (tls_rollback | v1k0d3n.ocp_pqc_remediate.tls_rollback_check(tls_after.resources)) is not none
+
+- name: Show the result
+  ansible.builtin.debug:
+    msg: "ROLLBACK OF STEP {{ tls_step }} COMPLETE: {{ tls_rollback.object.kind }} {{ tls_rollback.object.name }}
+      {{ 'removed' if tls_rollback.action == 'delete' else 'profile is back to ' ~ (tls_rollback.previous | to_json if tls_rollback.previous else 'unset') }}."
