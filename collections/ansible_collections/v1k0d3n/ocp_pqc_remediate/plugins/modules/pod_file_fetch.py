@@ -3,7 +3,9 @@
 # Copyright: contributors to ansible-ocp-pqc-remediate
 # GNU General Public License v3.0+ (see https://www.gnu.org/licenses/gpl-3.0.txt). Modules are
 # GPL in Ansible, and this one imports kubernetes.core module_utils (GPL-3.0+).
-from __future__ import annotations
+from __future__ import absolute_import, division, print_function
+
+__metaclass__ = type
 
 DOCUMENTATION = r"""
 module: pod_file_fetch
