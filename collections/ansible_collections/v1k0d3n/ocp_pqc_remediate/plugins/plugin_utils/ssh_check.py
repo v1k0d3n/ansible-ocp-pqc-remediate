@@ -36,9 +36,10 @@ def targets(nodes, address_type="InternalIP"):
     return out
 
 
-def command(user, addr, timeout=10):
+def command(user, addr, timeout=10, key=None):
     """The ssh command, as a list (no shell on this side). BatchMode: it
-    never asks for a password or to accept a host key; it fails instead."""
+    never asks for a password or to accept a host key; it fails instead.
+    key: a private key file to use instead of the agent and default keys."""
     if not isinstance(user, str) or not USER_RE.match(user):
         raise ValueError("not a login name: %r" % (user,))
     if not isinstance(addr, str) or not ADDR_RE.match(addr):
@@ -46,7 +47,13 @@ def command(user, addr, timeout=10):
     seconds = int(timeout)
     if not 1 <= seconds <= 300:
         raise ValueError("the timeout must be 1 to 300 seconds (got %s)" % timeout)
-    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=%d" % seconds, "%s@%s" % (user, addr), REMOTE]
+    identity = []
+    if key not in (None, ""):
+        if not isinstance(key, str) or key.startswith("-") or not key.strip() or re.search(r"[\x00-\x1f]", key):
+            raise ValueError("not a key file path: %r" % (key,))
+        identity = ["-i", key, "-o", "IdentitiesOnly=yes"]
+    return (["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=%d" % seconds] + identity
+            + ["%s@%s" % (user, addr), REMOTE])
 
 
 def classify(result):
@@ -65,8 +72,12 @@ def classify(result):
         return False, "ssh did not run: %s" % (result.get("msg") or "no answer")
     if "Host key verification failed" in err or "REMOTE HOST IDENTIFICATION HAS CHANGED" in err:
         return False, "the host key is unknown or changed: connect once by hand and check it"
+    if "not accessible" in err and "Identity file" in err:
+        return False, "the key file was not found (check -e ssh_check_key)"
+    if "signing failed" in err or "agent refused operation" in err:
+        return False, "your SSH agent did not sign the login: unlock it or approve its prompt"
     if "Permission denied" in err:
-        return False, "the node did not accept your SSH key"
+        return False, "the node did not accept your SSH key (the accepted keys are usually in the 99-master-ssh MachineConfig)"
     if UNREACHABLE_RE.search(err):
         return False, "not reachable (VPN, firewall or bastion?)"
     last = [line for line in err.splitlines() if line.strip()]
@@ -90,6 +101,6 @@ def report(results, user="core"):
     if good == total:
         lines.append("SSH OK: all %d control-plane nodes are reachable for a break-glass restore." % total)
     else:
-        lines.append("SSH NOT OK: %d of %d control-plane nodes are reachable. Fix this before Step 4 (the API "
+        lines.append("SSH NOT OK: %d of %d control-plane nodes passed. Fix this before Step 4 (the API "
                      "change), or confirm console access to the nodes." % (good, total))
     return {"ok": good == total, "lines": lines}

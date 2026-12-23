@@ -36,6 +36,19 @@ def test_command_never_prompts_and_runs_no_local_shell():
     assert cmd[:5] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"] and cmd[5] == "core@192.0.2.12"
     assert len(cmd) == 7 and "localhost-recovery.kubeconfig" in cmd[6] and "sudo -n" in cmd[6]
     assert ssh_check.command("core", "2001:db8::11")[5] == "core@2001:db8::11"
+    assert ssh_check.command("core", "192.0.2.12", 10, "") == cmd and ssh_check.command("core", "192.0.2.12", 10, None) == cmd
+
+
+def test_command_with_a_key_file_uses_only_that_key():
+    cmd = ssh_check.command("core", "192.0.2.12", 10, "~/.ssh/cluster key")
+    assert cmd[5:9] == ["-i", "~/.ssh/cluster key", "-o", "IdentitiesOnly=yes"]
+    assert cmd[9] == "core@192.0.2.12" and len(cmd) == 11 and cmd[1:5] == ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+
+
+@pytest.mark.parametrize("key", ["-oProxyCommand=id", " ", "a\nb", 5, ["k"]])
+def test_command_refuses_a_key_that_is_not_a_path(key):
+    with pytest.raises(ValueError):
+        ssh_check.command("core", "192.0.2.12", 10, key)
 
 
 @pytest.mark.parametrize("user, addr, timeout", [
@@ -61,6 +74,11 @@ def ran(rc, stdout="", stderr="", name="cp-a", addr="192.0.2.11"):
     (ran(255, "", "Host key verification failed."), False, "host key is unknown or changed"),
     (ran(255, "", "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @"), False, "host key is unknown or changed"),
     (ran(255, "", "core@192.0.2.11: Permission denied (publickey)."), False, "did not accept your SSH key"),
+    (ran(255, "", "core@192.0.2.11: Permission denied (publickey)."), False, "99-master-ssh MachineConfig"),
+    (ran(255, "", "sign_and_send_pubkey: signing failed for RSA \"k\" from agent: agent refused operation\n"
+                  "core@192.0.2.11: Permission denied (publickey)."), False, "agent did not sign"),
+    (ran(255, "", "Warning: Identity file /no/such/key not accessible: No such file or directory.\n"
+                  "core@192.0.2.11: Permission denied (publickey)."), False, "key file was not found"),
     (ran(255, "", "ssh: connect to host 192.0.2.11 port 22: Operation timed out"), False, "not reachable"),
     (ran(255, "", "ssh: connect to host 192.0.2.11 port 22: Connection refused"), False, "not reachable"),
     (ran(255, "RECOVERY=yes", "Connection reset by peer"), False, "not reachable"),          # rc decides, not the text
@@ -88,6 +106,7 @@ def test_filters():
     assert set(SSH) == {"ssh_check_targets", "ssh_check_command", "ssh_check_report"}
     assert SSH["ssh_check_targets"](NODES, "InternalIP")[1] == {"name": "cp-b", "addr": "192.0.2.12"}
     assert SSH["ssh_check_command"]("192.0.2.12", "core", "10")[5] == "core@192.0.2.12"
+    assert SSH["ssh_check_command"]("192.0.2.12", "core", "10", "/k")[5:7] == ["-i", "/k"]
     with pytest.raises(AnsibleFilterError):
         SSH["ssh_check_command"]("host; id")
     assert SSH["ssh_check_report"]([ran(0, "RECOVERY=yes")], "core")["ok"]

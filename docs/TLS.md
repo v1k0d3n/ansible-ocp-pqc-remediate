@@ -254,8 +254,17 @@ It logs in to every control-plane node as `core` and looks for the recovery
 kubeconfig. It never asks for a password or to accept a host key: it fails
 and says why. It exits non-zero unless every node answers.
 
-- It changes nothing. Like any SSH login, each one is recorded on the node,
-  and OpenShift marks a node that was accessed over SSH.
+- It changes nothing. Like any SSH login, each one is recorded in the node's
+  logs.
+- "The node did not accept your SSH key": the nodes accept the keys set in
+  MachineConfigs, usually `99-master-ssh`. Use one of those keys, or run the
+  check from the host that has it:
+
+  ```sh
+  oc get machineconfig 99-master-ssh -o jsonpath='{.spec.config.passwd.users[*].sshAuthorizedKeys}'
+  ```
+
+- Another key file: `-e ssh_check_key=<path>`.
 - Another address or login: `-e ssh_check_address_type=Hostname`,
   `-e ssh_check_user=<name>`.
 - Through a bastion: set `ProxyJump` for the nodes in `~/.ssh/config`.

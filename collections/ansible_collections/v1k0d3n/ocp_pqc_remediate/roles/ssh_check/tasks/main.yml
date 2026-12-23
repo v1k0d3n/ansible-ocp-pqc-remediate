@@ -1,8 +1,7 @@
 ---
 # Checks the access a break-glass restore needs: SSH from here to every
 # control-plane node, and the recovery kubeconfig on it. Changes nothing.
-# Each login is recorded on the node like any SSH login (OpenShift marks a
-# node that was accessed over SSH).
+# Each login is recorded in the node's logs like any SSH login.
 - name: Read the nodes (read-only)
   kubernetes.core.k8s_info:
     api_version: v1
@@ -15,7 +14,7 @@
 
 - name: Log in to each control-plane node and look for the recovery kubeconfig
   ansible.builtin.command:
-    argv: "{{ item.addr | v1k0d3n.ocp_pqc_remediate.ssh_check_command(ssh_check_user, ssh_check_timeout) }}"
+    argv: "{{ item.addr | v1k0d3n.ocp_pqc_remediate.ssh_check_command(ssh_check_user, ssh_check_timeout, ssh_check_key) }}"
   loop: "{{ ssh_check_targets }}"
   loop_control:
     label: "{{ item.name }}"

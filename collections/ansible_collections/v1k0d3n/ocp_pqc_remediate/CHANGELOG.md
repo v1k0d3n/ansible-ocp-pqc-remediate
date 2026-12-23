@@ -24,7 +24,7 @@ ocp-pqc-upgrades.
   restore of the control-plane profile. Needs no API access with a backup.
 - `ssh_check` role and `ssh_verify.yml` (`just ssh-verify`): checks SSH as
   `core` to every control-plane node and the recovery kubeconfig on it, the
-  access a break-glass restore needs.
+  access a break-glass restore needs. `ssh_check_key` picks the key file.
 - `tls_rollout` module: one read-only check of a rollout, for the waits. An
   unreachable API counts as "still running", not as a failure.
 - `tls_patch_existing` and `tls_take_ownership` now work: add the profile

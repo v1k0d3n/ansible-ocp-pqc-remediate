@@ -38,8 +38,8 @@ def ssh_check_targets(nodes, address_type="InternalIP"):
     return ssh_check.targets(nodes, address_type)
 
 
-def ssh_check_command(addr, user="core", timeout=10):
-    return ssh_check.command(user, addr, timeout)
+def ssh_check_command(addr, user="core", timeout=10, key=""):
+    return ssh_check.command(user, addr, timeout, key)
 
 
 def ssh_check_report(results, user="core"):

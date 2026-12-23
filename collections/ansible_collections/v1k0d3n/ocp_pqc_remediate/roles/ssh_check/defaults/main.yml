@@ -8,3 +8,6 @@ ssh_check_address_type: InternalIP
 
 # Seconds to wait for each connection.
 ssh_check_timeout: 10
+
+# A private key file to log in with. Empty: your SSH agent and default keys.
+ssh_check_key: ""
