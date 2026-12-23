@@ -1,0 +1,29 @@
+---
+# Control-plane node to back up. Empty: the first Ready, uncordoned one by name.
+etcd_backup_node: ""
+
+# Where cluster-backup.sh writes on the node. Each run gets its own folder.
+etcd_backup_node_dir: /home/core/assets/backup
+
+# Copy the backup off the node into this folder (git-ignored). Empty: do not
+# copy. In AAP the job's filesystem is discarded: point this at mounted
+# storage, or leave it empty and keep the copy on the node.
+etcd_backup_local_dir: "{{ playbook_dir }}/backups"
+
+# Keep the backup on the node after copying it. Red Hat's restore runs from a
+# control-plane node, so keeping it there is the default.
+etcd_backup_keep_on_node: true
+
+# Show the plan and stop, without changing anything.
+etcd_backup_plan_only: false
+
+# Required to take the backup. The just recipe asks first; in AAP set it in
+# the job template or a survey.
+etcd_backup_confirm: false
+
+# Allow a backup while the cluster is updating. Red Hat recommends one before
+# and after an update, not during.
+etcd_backup_allow_progressing: false
+
+# Seconds to wait for the helper pod and for cluster-backup.sh.
+etcd_backup_pod_timeout: 300

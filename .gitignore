@@ -1,0 +1,24 @@
+# Local environment (scripts/setup.sh)
+.venv/
+.ansible/
+__pycache__/
+.pytest_cache/
+.DS_Store
+
+# etcd backups contain every cluster secret. Never commit them.
+backups/
+
+# Never commit cluster credentials.
+kubeconfig*
+*.kubeconfig
+pull-secret*
+*.pem
+*.key
+break-glass*.txt
+
+# Local-only list of your own lab terms for scripts/check-public-safe.sh.
+.public-safe-denylist
+
+# ansible-test output, and the kubernetes.core link `just sanity` makes
+collections/ansible_collections/kubernetes
+collections/ansible_collections/v1k0d3n/ocp_pqc_remediate/tests/output/

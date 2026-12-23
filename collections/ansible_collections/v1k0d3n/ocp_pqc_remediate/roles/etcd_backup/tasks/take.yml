@@ -1,0 +1,202 @@
+---
+- name: Back up, then always remove the helper namespace
+  block:
+    - name: Create the temporary namespace (privileged, as oc debug node)
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: "{{ etcd_backup_namespace }}"
+            labels:
+              app.kubernetes.io/managed-by: ocp-pqc-remediate
+              pod-security.kubernetes.io/enforce: privileged
+              pod-security.kubernetes.io/audit: privileged
+              pod-security.kubernetes.io/warn: privileged
+              security.openshift.io/scc.podSecurityLabelSync: "false"
+            annotations:
+              # An empty node selector, so a cluster default cannot keep the
+              # pod off the control plane.
+              openshift.io/node-selector: ""
+
+    - name: Start the helper pod on {{ etcd_backup_plan.node }}
+      kubernetes.core.k8s:
+        state: present
+        wait: true
+        wait_condition: {type: Ready, status: "True"}
+        wait_timeout: "{{ etcd_backup_pod_timeout }}"
+        definition:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: etcd-backup
+            namespace: "{{ etcd_backup_namespace }}"
+            labels:
+              app.kubernetes.io/managed-by: ocp-pqc-remediate
+          spec:
+            nodeName: "{{ etcd_backup_plan.node }}"
+            hostPID: true
+            hostNetwork: true
+            hostIPC: true
+            restartPolicy: Never
+            # Removes itself after an hour even if this play is interrupted
+            # before the namespace is deleted.
+            activeDeadlineSeconds: 3600
+            tolerations: [{operator: Exists}]
+            containers:
+              - name: backup
+                image: "{{ etcd_backup_plan.image }}"
+                command: [sleep, "3600"]
+                securityContext: {privileged: true, runAsUser: 0}
+                volumeMounts: [{name: host, mountPath: /host}]
+            volumes: [{name: host, hostPath: {path: /, type: Directory}}]
+
+    - name: Check the node (script present, free space)
+      kubernetes.core.k8s_exec:
+        namespace: "{{ etcd_backup_namespace }}"
+        pod: etcd-backup
+        command: >-
+          chroot /host sh -c 'test -x /usr/local/bin/cluster-backup.sh || exit 3;
+          stat -c %s /var/lib/etcd/member/snap/db; df -B1 --output=avail /home/core | tail -1'
+      register: etcd_backup_node_check
+      changed_when: false
+
+    - name: Stop when the node cannot take the backup
+      ansible.builtin.fail:
+        msg: >-
+          {{ '/usr/local/bin/cluster-backup.sh is missing on the node' if etcd_backup_node_check.rc == 3 else
+             ('Node check failed: ' ~ etcd_backup_node_check.stderr) if etcd_backup_node_check.rc != 0 else
+             etcd_backup_node_check.stdout | v1k0d3n.ocp_pqc_remediate.etcd_backup_space }}
+      when: >-
+        etcd_backup_node_check.rc != 0 or
+        (etcd_backup_node_check.stdout | v1k0d3n.ocp_pqc_remediate.etcd_backup_space) is not none
+
+    - name: Run cluster-backup.sh into {{ etcd_backup_remote }}
+      kubernetes.core.k8s_exec:
+        namespace: "{{ etcd_backup_namespace }}"
+        pod: etcd-backup
+        command: "{{ etcd_backup_remote | v1k0d3n.ocp_pqc_remediate.etcd_backup_command(etcd_backup_plan.env) }}"
+      register: etcd_backup_script
+
+    - name: Stop when cluster-backup.sh failed
+      ansible.builtin.fail:
+        msg: "cluster-backup.sh exited {{ etcd_backup_script.rc }}: {{ (etcd_backup_script.stderr ~ etcd_backup_script.stdout)[-1500:] }}"
+      when: etcd_backup_script.rc != 0
+
+    - name: Checksum the files on the node
+      kubernetes.core.k8s_exec:
+        namespace: "{{ etcd_backup_namespace }}"
+        pod: etcd-backup
+        command: "chroot /host sh -c 'cd {{ etcd_backup_remote | quote }} && sha256sum snapshot_*.db static_kuberesources_*.tar.gz'"
+      register: etcd_backup_node_sums
+      changed_when: false
+      failed_when: etcd_backup_node_sums.rc != 0
+
+    - name: Record the checksums (exactly one snapshot and one static resources archive)
+      ansible.builtin.set_fact:
+        etcd_backup_sums: "{{ etcd_backup_node_sums.stdout | v1k0d3n.ocp_pqc_remediate.etcd_backup_sums }}"
+
+    - name: Copy off the node and verify
+      when: etcd_backup_local_dir | length > 0
+      block:
+        - name: Create the local folder, owner only (the backup holds every cluster secret)
+          ansible.builtin.file:
+            path: "{{ etcd_backup_local_dir }}/{{ etcd_backup_run }}"
+            state: directory
+            mode: "0700"
+
+        - name: Copy each file (kept only when its SHA-256 matches the node)
+          v1k0d3n.ocp_pqc_remediate.pod_file_fetch:
+            namespace: "{{ etcd_backup_namespace }}"
+            pod: etcd-backup
+            remote_path: "/host{{ etcd_backup_remote }}/{{ item }}"
+            dest: "{{ etcd_backup_local_dir }}/{{ etcd_backup_run }}/{{ item }}"
+            sha256: "{{ etcd_backup_sums[item] }}"
+          loop: "{{ etcd_backup_sums | list | sort }}"
+
+        - name: Checksum the local copies
+          ansible.builtin.stat:
+            path: "{{ etcd_backup_local_dir }}/{{ etcd_backup_run }}/{{ item }}"
+            checksum_algorithm: sha256
+          loop: "{{ etcd_backup_sums | list | sort }}"
+          register: etcd_backup_local_sums
+
+        - name: Stop when a copy does not match the node
+          ansible.builtin.fail:
+            msg: "{{ item.item }}: copy is incomplete or changed (node {{ etcd_backup_sums[item.item] }}, local {{ item.stat.checksum | default('missing') }})"
+          when: item.stat.checksum | default('') != etcd_backup_sums[item.item]
+          loop: "{{ etcd_backup_local_sums.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Make the copies readable by the owner only
+          ansible.builtin.file:
+            path: "{{ etcd_backup_local_dir }}/{{ etcd_backup_run }}/{{ item }}"
+            mode: "0600"
+          loop: "{{ etcd_backup_sums | list | sort }}"
+
+        - name: Write SHA256SUMS.txt and backup.json
+          ansible.builtin.copy:
+            dest: "{{ etcd_backup_local_dir }}/{{ etcd_backup_run }}/{{ item.name }}"
+            content: "{{ item.content }}"
+            mode: "0600"
+          loop:
+            - name: SHA256SUMS.txt
+              content: "{% for f in etcd_backup_sums | list | sort %}{{ etcd_backup_sums[f] }}  {{ f }}\n{% endfor %}"
+            - name: backup.json
+              content: "{{ {'run': etcd_backup_run, 'cluster': etcd_backup_plan.cluster, 'node': etcd_backup_plan.node,
+                'node_path': etcd_backup_remote, 'kept_on_node': etcd_backup_keep_on_node | bool,
+                'sha256': etcd_backup_sums} | to_nice_json }}\n"
+          loop_control:
+            label: "{{ item.name }}"
+
+        - name: Remove the backup from the node (only after a verified copy)
+          kubernetes.core.k8s_exec:
+            namespace: "{{ etcd_backup_namespace }}"
+            pod: etcd-backup
+            command: "chroot /host rm -rf -- {{ etcd_backup_remote | quote }}"
+          when: not etcd_backup_keep_on_node | bool
+
+  rescue:
+    - name: Find what reached the local folder
+      ansible.builtin.find:
+        paths: "{{ etcd_backup_local_dir }}/{{ etcd_backup_run }}"
+        hidden: true
+      register: etcd_backup_partial
+      when: etcd_backup_local_dir | length > 0
+
+    - name: Remove the local folder if nothing reached it
+      ansible.builtin.file:
+        path: "{{ etcd_backup_local_dir }}/{{ etcd_backup_run }}"
+        state: absent
+      when: etcd_backup_local_dir | length > 0 and etcd_backup_partial.matched | default(1) == 0
+
+    - name: Say where the backup is, then fail
+      ansible.builtin.fail:
+        msg: >-
+          {{ ('A complete backup is on ' ~ etcd_backup_plan.node ~ ' at ' ~ etcd_backup_remote
+              ~ ' (not removed); copy it by hand (docs/ETCD-BACKUP.md) or run again.')
+             if etcd_backup_sums is defined else
+             ('No verified backup. Check ' ~ etcd_backup_remote ~ ' on ' ~ etcd_backup_plan.node
+              ~ ' for a partial one before running again.') }}
+          Cause: {{ ansible_failed_result.msg | default('the task failed') }}
+
+  always:
+    - name: Delete the temporary namespace
+      kubernetes.core.k8s:
+        state: absent
+        api_version: v1
+        kind: Namespace
+        name: "{{ etcd_backup_namespace }}"
+        wait: true
+        wait_timeout: "{{ etcd_backup_pod_timeout }}"
+
+- name: Show the result
+  ansible.builtin.debug:
+    msg: "{{ ['Backup taken on ' ~ etcd_backup_plan.node ~ ': ' ~ etcd_backup_remote
+      ~ ('' if etcd_backup_keep_on_node | bool else ' (removed after the verified copy)')]
+      + (['Verified copy: ' ~ etcd_backup_local_dir ~ '/' ~ etcd_backup_run ~ '/ (SHA-256 matches the node)',
+          'It holds every cluster secret: move it to secure storage, never into a repository.']
+         if etcd_backup_local_dir else [])
+      + ['Restore: docs/ETCD-BACKUP.md'] }}"

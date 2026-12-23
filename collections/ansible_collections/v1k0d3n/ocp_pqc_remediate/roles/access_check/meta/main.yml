@@ -1,0 +1,10 @@
+---
+galaxy_info:
+  author: ansible-ocp-pqc-remediate contributors
+  description: Ask the cluster whether the current identity may run a remediation playbook
+  license: Apache-2.0
+  min_ansible_version: "2.16"
+  platforms:
+    - name: GenericLinux
+      versions: [all]
+dependencies: []

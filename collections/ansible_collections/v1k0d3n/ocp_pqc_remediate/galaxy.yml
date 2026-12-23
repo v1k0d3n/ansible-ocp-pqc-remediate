@@ -1,0 +1,20 @@
+---
+namespace: v1k0d3n
+name: ocp_pqc_remediate
+version: 0.1.0
+readme: README.md
+authors:
+  - ansible-ocp-pqc-remediate contributors
+description: >-
+  Change OpenShift safely for post-quantum readiness: etcd backup first,
+  with checks before and verification after. Pairs with v1k0d3n.ocp_pqc
+  (the read-only audit).
+# Apache-2.0, except plugins/modules (GPL-3.0-or-later, as Ansible modules are).
+license:
+  - Apache-2.0
+  - GPL-3.0-or-later
+tags: [openshift, kubernetes, security, pqc, tls, backup, etcd]
+dependencies:
+  kubernetes.core: ">=7.0.0,<8.0.0"
+repository: https://github.com/v1k0d3n/ansible-ocp-pqc-remediate
+build_ignore: []

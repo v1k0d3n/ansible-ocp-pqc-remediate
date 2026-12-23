@@ -1,0 +1,11 @@
+---
+# Take an etcd backup on one control-plane node and copy it off the node.
+# Shows the plan, then needs etcd_backup_confirm=true. `just etcd-backup`
+# shows the plan and asks.
+#   ansible-playbook etcd_backup.yml -e etcd_backup_plan_only=true
+#   ansible-playbook etcd_backup.yml -e etcd_backup_confirm=true
+- name: Take an etcd backup
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: v1k0d3n.ocp_pqc_remediate.etcd_backup

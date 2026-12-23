@@ -1,0 +1,7 @@
+# Runtime dependencies (controller / execution environment). Pinned for
+# reproducible audits; scripts/setup.sh installs these into .venv only.
+ansible-core==2.22.1
+kubernetes==37.0.3
+cryptography==51.0.1
+PyYAML==6.0.5
+jsonpatch==1.49

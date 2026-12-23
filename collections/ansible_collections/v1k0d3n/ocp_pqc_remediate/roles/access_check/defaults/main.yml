@@ -1,0 +1,24 @@
+---
+# Which permission set to check.
+access_check_profile: etcd_backup
+
+# Fail the play when a required permission is missing.
+access_check_fail_on_missing: true
+
+# Each entry is one SelfSubjectAccessReview (the API behind `oc auth can-i`).
+access_check_requirements:
+  etcd_backup:
+    - {verb: list, group: "", resource: nodes, why: Find a Ready control-plane node}
+    - {verb: get, group: config.openshift.io, resource: clusterversions, why: Cluster ID and whether an update is running}
+    - {verb: list, group: config.openshift.io, resource: clusteroperators, why: etcd and kube-apiserver health}
+    - {verb: get, group: config.openshift.io, resource: proxies, why: Proxy settings cluster-backup.sh needs}
+    - {verb: get, group: image.openshift.io, resource: imagestreams, namespace: openshift, name: tools, why: The image oc debug node uses}
+    - {verb: get, group: operator.openshift.io, resource: kubeapiservers, why: Whether etcd encryption is changing}
+    - {verb: get, group: operator.openshift.io, resource: openshiftapiservers, why: Whether etcd encryption is changing}
+    - {verb: get, group: operator.openshift.io, resource: authentications, why: Whether etcd encryption is changing}
+    - {verb: create, group: "", resource: namespaces, why: Temporary namespace for the helper pod}
+    - {verb: delete, group: "", resource: namespaces, why: Remove the temporary namespace}
+    - {verb: create, group: "", resource: pods, why: Helper pod on the control-plane node}
+    - {verb: get, group: "", resource: pods, why: Wait for the helper pod}
+    - {verb: create, group: "", resource: pods, subresource: exec, why: Run cluster-backup.sh and copy the files}
+    - {verb: use, group: security.openshift.io, resource: securitycontextconstraints, name: privileged, why: Privileged pod with the host filesystem, as oc debug node}
