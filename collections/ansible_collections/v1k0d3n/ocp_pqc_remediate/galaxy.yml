@@ -1,7 +1,7 @@
 ---
 namespace: v1k0d3n
 name: ocp_pqc_remediate
-version: 0.2.0
+version: 0.2.1
 readme: README.md
 authors:
   - ansible-ocp-pqc-remediate contributors

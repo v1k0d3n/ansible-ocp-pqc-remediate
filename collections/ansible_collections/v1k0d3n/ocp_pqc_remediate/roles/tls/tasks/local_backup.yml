@@ -4,10 +4,10 @@
 - name: Check for the local backup folder
   ansible.builtin.stat:
     path: "{{ tls_etcd_backup_dir }}"
-  register: tls_backup_dir
+  register: tls_etcd_backup_stat
 
 - name: Read the local backups
-  when: tls_backup_dir.stat.isdir | default(false)
+  when: tls_etcd_backup_stat.stat.isdir | default(false)
   block:
     - name: Find the local backup files
       ansible.builtin.find:
