@@ -1,0 +1,9 @@
+---
+- name: Check tls_action
+  ansible.builtin.assert:
+    that: tls_action in ['preflight']
+    fail_msg: "tls_action must be preflight (got {{ tls_action }})"
+    quiet: true
+
+- name: Run the {{ tls_action }}
+  ansible.builtin.include_tasks: "{{ tls_action }}.yml"

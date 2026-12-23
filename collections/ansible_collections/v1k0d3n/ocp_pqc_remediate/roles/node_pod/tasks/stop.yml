@@ -1,0 +1,9 @@
+---
+- name: Delete the temporary namespace
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: Namespace
+    name: "{{ node_pod_namespace }}"
+    wait: true
+    wait_timeout: "{{ node_pod_timeout }}"

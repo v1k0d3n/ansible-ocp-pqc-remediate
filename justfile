@@ -46,6 +46,11 @@ whoami:
 access: _venv
     {{ play }} access_check.yml
 
+# Check the permissions the TLS 1.3 steps need (read-only)
+[group('cluster access')]
+access-tls: _venv
+    {{ play }} access_check.yml -e access_check_profile=tls
+
 # Show what the etcd backup would do, and anything that blocks it (read-only)
 [group('etcd backup')]
 etcd-backup-plan *args: _venv
@@ -76,6 +81,11 @@ verify-backup run="":
     cd "backups/$run"
     if command -v sha256sum >/dev/null; then sha256sum -c SHA256SUMS.txt; else shasum -a 256 -c SHA256SUMS.txt; fi
 
+# Check whether each TLS 1.3 step can run, and why not (changes nothing)
+[group('tls 1.3')]
+tls-preflight *args: _venv
+    {{ play }} tls_preflight.yml "$@"
+
 # Unit tests
 [group('develop')]
 test: _venv
@@ -103,7 +113,7 @@ public-safe:
 # The fast CI checks (CI also runs sanity)
 [group('develop')]
 check: public-safe test lint
-    {{ play }} --syntax-check access_check.yml etcd_backup.yml
+    {{ play }} --syntax-check access_check.yml etcd_backup.yml tls_preflight.yml
 
 # Install dev tools too (lint, tests)
 [group('develop')]

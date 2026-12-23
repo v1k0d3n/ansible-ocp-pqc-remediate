@@ -9,9 +9,9 @@ the read-only audit. The audit tells you what to fix. This project changes
 the cluster, so it needs cluster-admin, and every playbook shows its plan
 and asks before it changes anything.
 
-Version 0.1.0: etcd backup. The TLS changes (preflight, apply, rollback)
-come next. Until then, apply them with
-[ocp-pqc-upgrades](https://github.com/v1k0d3n/ocp-pqc-upgrades).
+Version 0.2.0: etcd backup, and the preflight for the TLS 1.3 change.
+Applying and rolling back the TLS change come next. Until then, apply it
+with [ocp-pqc-upgrades](https://github.com/v1k0d3n/ocp-pqc-upgrades).
 
 ## Take an etcd backup
 
@@ -36,6 +36,16 @@ just verify-backup                         # checks the local copy
 The backup lands in `backups/<run>/` and also stays on the node. It holds
 every cluster secret: move it to encrypted storage.
 
+## Check before the TLS 1.3 change
+
+```sh
+just tls-preflight
+```
+
+It changes nothing. It tells you which of the four steps can run now
+(`READY`), which need a decision from you (`RISK`), and which will not run
+and why (`BLOCK`). See [docs/TLS.md](docs/TLS.md).
+
 Run `just` on its own for a menu.
 
 ## Docs
@@ -43,6 +53,8 @@ Run `just` on its own for a menu.
 | To | Read |
 |---|---|
 | Understand the backup, its options, AAP, restore | [docs/ETCD-BACKUP.md](docs/ETCD-BACKUP.md) |
+| Read the preflight, its settings, existing KubeletConfigs | [docs/TLS.md](docs/TLS.md) |
+| Recover when the API is unreachable after a change | [docs/BREAK-GLASS.md](docs/BREAK-GLASS.md) |
 | Develop or run the checks | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
 
 ## License

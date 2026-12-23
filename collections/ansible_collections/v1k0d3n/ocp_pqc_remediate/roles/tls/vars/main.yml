@@ -1,0 +1,37 @@
+---
+# Internal values. Not settings.
+
+# Field manager of the server-side apply, and prefix of the KubeletConfig
+# names. The same as ocp-pqc-upgrades, so a cluster changed by either is
+# read the same way.
+tls_field_manager: tls13-prep
+
+# Every object the preflight reads. All reads are get or list.
+tls_reads:
+  - {key: clusterversion, api_version: config.openshift.io/v1, kind: ClusterVersion, name: version}
+  - {key: infrastructure, api_version: config.openshift.io/v1, kind: Infrastructure, name: cluster}
+  - {key: nodes, api_version: v1, kind: Node}
+  - {key: ns_backplane, api_version: v1, kind: Namespace, name: openshift-backplane}
+  - {key: ns_azure, api_version: v1, kind: Namespace, name: openshift-azure-operator}
+  - {key: clusteroperators, api_version: config.openshift.io/v1, kind: ClusterOperator}
+  - {key: pools, api_version: machineconfiguration.openshift.io/v1, kind: MachineConfigPool}
+  - {key: kubeletconfigs, api_version: machineconfiguration.openshift.io/v1, kind: KubeletConfig}
+  - {key: ingresscontrollers, api_version: operator.openshift.io/v1, kind: IngressController, namespace: openshift-ingress-operator}
+  - {key: router, api_version: apps/v1, kind: Deployment, namespace: openshift-ingress, name: "router-{{ tls_ingress_controller }}"}
+  - {key: routes, api_version: route.openshift.io/v1, kind: Route}
+  - {key: pdbs, api_version: policy/v1, kind: PodDisruptionBudget}
+  - {key: apiserver, api_version: config.openshift.io/v1, kind: APIServer, name: cluster}
+  - {key: kubeapiserver, api_version: operator.openshift.io/v1, kind: KubeAPIServer, name: cluster}
+  - {key: etcd, api_version: operator.openshift.io/v1, kind: Etcd, name: cluster}
+  - {key: kubecontrollermanager, api_version: operator.openshift.io/v1, kind: KubeControllerManager, name: cluster}
+  - {key: kubescheduler, api_version: operator.openshift.io/v1, kind: KubeScheduler, name: cluster}
+  - {key: oauth, api_version: config.openshift.io/v1, kind: OAuth, name: cluster}
+  - {key: tools, api_version: image.openshift.io/v1, kind: ImageStream, name: tools, namespace: openshift}
+
+# Runs on the node (no single quotes: it is passed inside them).
+tls_node_facts_script: >-
+  f=/etc/kubernetes/static-pod-resources/kube-apiserver-certs/secrets/node-kubeconfigs/localhost-recovery.kubeconfig;
+  if [ -s "$f" ]; then echo RECOVERY=yes; else echo RECOVERY=no; fi;
+  b=$(find /home/core/assets/backup -maxdepth 2 -name "snapshot_*.db" -mmin -1440 2>/dev/null | head -1);
+  if [ -n "$b" ]; then echo BACKUP=yes; else echo BACKUP=no; fi;
+  echo OPENSSL=$(openssl version | cut -d" " -f2)

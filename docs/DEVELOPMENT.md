@@ -9,9 +9,9 @@ git config core.hooksPath .githooks   # once per clone: scan before every commit
 
 | Check | What it covers |
 |---|---|
-| Unit tests | Every reason the backup refuses to run, node choice, proxy settings, free space, command quoting, checksum parsing |
+| Unit tests | Backup: every reason it refuses to run, node choice, proxy settings, free space, command quoting, checksum parsing. TLS preflight: every status a step can get, every failed read, KubeletConfig ownership, node files that follow the TLS profile in each encoding |
 | CI | On RHEL 9 (UBI 9, RHEL's own Python 3.12 and 3.14), every ansible-core release from 2.16 (AAP 2.5) to the current one: unit tests, syntax check, `ansible-test sanity`. Lint on the current release. Plain `scripts/setup.sh`, run twice, on RHEL 9 and macOS |
-| Live | `etcd_backup.yml` on a multi-node OpenShift 4.22 cluster (3 control-plane, 2 workers): backup, verified copy, node copy removed, failure path, namespace always deleted |
+| Live | On a multi-node OpenShift 4.22 cluster (3 control-plane, 2 workers). `etcd_backup.yml`: backup, verified copy, node copy removed, failure path, namespace always deleted. `tls_preflight.yml`: with and without the node check, a degraded operator, a recent backup found |
 
 ## Rules
 

@@ -1,0 +1,16 @@
+---
+# Temporary namespace to create. Required. Use a name unique to the run.
+node_pod_namespace: ""
+
+# Node to start the pod on. Required.
+node_pod_node: ""
+
+# Image to run. Required. The roles here use openshift/tools:latest, the
+# image `oc debug node` uses.
+node_pod_image: ""
+
+# Name of the pod.
+node_pod_name: node-helper
+
+# Seconds to wait for the pod to become Ready, and for the namespace to go.
+node_pod_timeout: 300

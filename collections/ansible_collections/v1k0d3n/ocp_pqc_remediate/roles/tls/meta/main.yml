@@ -1,0 +1,10 @@
+---
+galaxy_info:
+  author: ansible-ocp-pqc-remediate contributors
+  description: Move an OpenShift cluster to the Modern TLS profile (TLS 1.3 only), one checked step at a time
+  license: Apache-2.0
+  min_ansible_version: "2.16"
+  platforms:
+    - name: GenericLinux
+      versions: [all]
+dependencies: []

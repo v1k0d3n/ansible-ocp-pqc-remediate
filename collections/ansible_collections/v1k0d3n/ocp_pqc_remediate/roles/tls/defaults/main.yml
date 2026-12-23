@@ -1,0 +1,33 @@
+---
+# What to do: preflight (read-only checks).
+tls_action: preflight
+
+# IngressController to move to TLS 1.3 (namespace openshift-ingress-operator).
+tls_ingress_controller: default
+
+# MachineConfigPool that holds your compute nodes.
+tls_worker_pool: worker
+
+# MachineConfigPool that holds your control-plane nodes. Single-node and
+# three-node (compact) clusters run everything here.
+tls_control_plane_pool: master
+
+# Check break-glass access and recent etcd backups on one control-plane
+# node. This starts one temporary privileged pod (as oc debug node) and
+# removes it. false: nothing is created, and Step 4 reports the unchecked
+# items as RISK.
+tls_node_checks: true
+
+# ClusterOperators whose state is not held against the cluster, for example
+# insights on a cluster with no route to Red Hat. Each one is listed as a
+# WARN. The operators these steps depend on cannot be ignored. A list, or
+# names separated by commas (-e tls_ignore_operators=insights).
+tls_ignore_operators: []
+
+# Where the etcd_backup role keeps its local copies. A verified backup of
+# this cluster from the last 24 hours here satisfies the Step 4 backup check.
+# Empty: look on the node only.
+tls_etcd_backup_dir: "{{ playbook_dir }}/backups"
+
+# Seconds to wait for the helper pod.
+tls_pod_timeout: 300

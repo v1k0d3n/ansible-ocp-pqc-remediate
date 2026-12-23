@@ -1,0 +1,119 @@
+---
+# Checks before any change. Every API call is a get, a list or a server-side
+# dry run. With tls_node_checks, one temporary pod reads three facts from a
+# control-plane node and is removed.
+#
+# Sets tls_preflight: the status of each step and every reason.
+
+- name: Check the settings
+  ansible.builtin.assert:
+    that:
+      - tls_ingress_controller is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+      - tls_worker_pool is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+      - tls_control_plane_pool is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+      - tls_worker_pool != tls_control_plane_pool
+    fail_msg: >-
+      tls_ingress_controller, tls_worker_pool and tls_control_plane_pool must be
+      Kubernetes names, and the two pools must differ.
+    quiet: true
+
+- name: Read the cluster (read-only)
+  kubernetes.core.k8s_info:
+    api_version: "{{ item.api_version }}"
+    kind: "{{ item.kind }}"
+    name: "{{ item.name | default(omit) }}"
+    namespace: "{{ item.namespace | default(omit) }}"
+  loop: "{{ tls_reads }}"
+  loop_control:
+    label: "{{ item.kind }}{{ '/' ~ item.name if item.name is defined else '' }}"
+  register: tls_read_results
+
+- name: Read the MachineConfigs the pools are built from (read-only)
+  kubernetes.core.k8s_info:
+    api_version: machineconfiguration.openshift.io/v1
+    kind: MachineConfig
+    name: "{{ item }}"
+  loop: "{{ tls_read_results.results | v1k0d3n.ocp_pqc_remediate.tls_machineconfig_names }}"
+  register: tls_machineconfig_results
+
+- name: Keep what the checks need
+  ansible.builtin.set_fact:
+    tls_raw: "{{ tls_read_results.results | v1k0d3n.ocp_pqc_remediate.tls_raw(tls_machineconfig_results.results) }}"
+    tls_params:
+      ingress_controller: "{{ tls_ingress_controller }}"
+      worker_pool: "{{ tls_worker_pool }}"
+      control_plane_pool: "{{ tls_control_plane_pool }}"
+      ignore_operators: "{{ tls_ignore_operators if tls_ignore_operators is not string
+        else (tls_ignore_operators | split(',') | map('trim') | select | list) }}"
+    tls_run: "{{ now(utc=true).strftime('%Y%m%dT%H%M%SZ') }}"
+    tls_node_facts: {}
+    tls_local_backup: ""
+
+- name: Work out the node check and the dry runs
+  ansible.builtin.set_fact:
+    tls_requests: "{{ tls_raw | v1k0d3n.ocp_pqc_remediate.tls_preflight_requests(tls_params) }}"
+
+- name: Look for a recent local etcd backup
+  ansible.builtin.include_tasks: local_backup.yml
+  when: tls_etcd_backup_dir | length > 0
+
+- name: Check one control-plane node
+  ansible.builtin.include_tasks: node_facts.yml
+  when:
+    - tls_node_checks | bool
+    - tls_requests.node is not none
+    - tls_requests.image is not none
+
+- name: Record why the node was not checked
+  ansible.builtin.set_fact:
+    tls_node_facts:
+      error: imagestream openshift/tools has no latest image (the image oc debug node uses)
+  when:
+    - tls_node_checks | bool
+    - tls_requests.node is not none
+    - tls_requests.image is none
+
+- name: Server-side dry run of each step (changes nothing)
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    server_side_apply:
+      field_manager: "{{ tls_field_manager }}"
+      force_conflicts: false
+    definition: "{{ item.definition }}"
+  check_mode: true
+  loop: "{{ tls_requests.dry_runs | selectattr('mode', 'eq', 'apply') | list }}"
+  loop_control:
+    label: "Step {{ item.step }}"
+  register: tls_dry_apply
+  changed_when: false
+  failed_when: false
+
+- name: Server-side dry run of adding the profile to an existing KubeletConfig (changes nothing)
+  kubernetes.core.k8s_json_patch:
+    api_version: machineconfiguration.openshift.io/v1
+    kind: KubeletConfig
+    name: "{{ item.name }}"
+    patch: "{{ item.patch }}"
+  check_mode: true
+  loop: "{{ tls_requests.dry_runs | selectattr('mode', 'eq', 'patch') | list }}"
+  loop_control:
+    label: "Step {{ item.step }}"
+  register: tls_dry_patch
+  changed_when: false
+  failed_when: false
+
+- name: Decide
+  ansible.builtin.set_fact:
+    tls_preflight: "{{ tls_raw | v1k0d3n.ocp_pqc_remediate.tls_preflight(tls_params, tls_node_facts,
+      tls_dry_apply.results | v1k0d3n.ocp_pqc_remediate.tls_dry_run_answers(tls_dry_patch.results),
+      tls_local_backup, tls_node_checks | bool) }}"
+
+- name: Show the preflight
+  ansible.builtin.debug:
+    msg: "{{ tls_preflight.lines | join('\n') }}"
+
+- name: Stop when a check failed
+  ansible.builtin.fail:
+    msg: "PREFLIGHT FAILED: fix every FAIL above. No step may run."
+  when: tls_preflight.fail
