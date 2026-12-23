@@ -36,6 +36,15 @@ ocp-pqc-upgrades.
   call; `tls_confirm` for runs without a terminal; `tls_ignore_operators`
   also applies to the final stability wait.
 
+## 0.2.1
+
+- The preflight kept a check result under the name `tls_backup_dir`. A role
+  setting of the same name would have been replaced by it for the rest of
+  the run. 0.2.0 has no such setting, so nothing went wrong there. Renamed.
+- New tests: no task may keep a result under the name of a role setting,
+  and every `when` must be a true or false value (ansible-core 2.19 and
+  later stop on anything else).
+
 ## 0.2.0
 
 The preflight for the TLS 1.3 change, ported from ocp-pqc-upgrades.
