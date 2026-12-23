@@ -243,6 +243,17 @@ oc delete kubeletconfig tls13-prep-<pool>
 
 ## SSH access to the control-plane nodes
 
+SSH is the failsafe, not the normal way to a node. For everyday work use
+`oc`, for example `oc debug node/<node>`. Red Hat's Support guide says
+"Accessing cluster nodes by using SSH is not recommended", and keeps SSH for
+when the API or the kubelet does not answer (OpenShift Container Platform
+4.22, Support, Troubleshooting, "Verifying node health":
+[documentation](https://docs.redhat.com/en/documentation/openshift_container_platform/)).
+
+This project follows that. Everything it does goes through the API. The one
+exception is the check below: it logs in to prove the failsafe works, and
+runs one fixed read-only command.
+
 The break-glass restore runs on a control-plane node. If the API stops
 answering after Step 4 and you cannot get to a node, the change cannot be
 undone. So this is checked before Step 4, not after:

@@ -39,7 +39,8 @@ Use this when the API cannot be reached after a control-plane TLS change
    host), use a current `oc` from a current host. Then run
    `just tls-api-rollback`.
 4. If nothing outside the cluster reaches the API, run the saved break-glass
-   command on a control-plane node:
+   command on a control-plane node. This is what SSH to the nodes is for.
+   While the API answers, use `oc debug node/<node>` instead:
 
    ```sh
    ssh core@<control-plane-node>
