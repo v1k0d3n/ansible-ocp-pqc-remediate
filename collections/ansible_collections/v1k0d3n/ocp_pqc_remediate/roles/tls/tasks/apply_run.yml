@@ -79,7 +79,7 @@
           {{ ansible_failed_result.detail | default(ansible_failed_result.msg | default('a task failed')) }}.
           Nothing was rolled back automatically.
           Inspect: oc get co; oc get mcp; oc get nodes.
-          Undo: just tls-rollback {{ tls_step }} -e tls_backup={{ tls_backup_path }}
+          Undo: just tls-{{ tls_step | v1k0d3n.ocp_pqc_remediate.tls_step_name }}-rollback -e tls_backup={{ tls_backup_path }}
           {{ ('Break-glass (API unreachable): ' ~ tls_backup_path ~ '/break-glass.txt and docs/BREAK-GLASS.md')
              if tls_step | string == '4' else '' }}
 

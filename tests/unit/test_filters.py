@@ -19,7 +19,7 @@ def test_filters_are_registered():
                      "tls_change", "tls_step_object", "tls_backup_state", "tls_object_unchanged", "tls_wait_seconds",
                      "tls_saved_backups", "tls_latest_backup", "tls_rollback_plan", "tls_rollback_check",
                      "tls_break_glass", "tls_handshake_command", "tls_step_targets", "tls_verify_targets",
-                     "tls_handshake_report", "tls_test_node", "tls_tools_image"}
+                     "tls_handshake_report", "tls_test_node", "tls_tools_image", "tls_step_name"}
 
 
 def test_space_filter_reads_node_output():

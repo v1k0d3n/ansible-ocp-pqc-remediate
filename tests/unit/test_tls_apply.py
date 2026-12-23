@@ -120,6 +120,14 @@ def test_step_1_and_4_need_the_object_to_exist():
     assert plan(4)["problems"] == ["APIServer cluster does not exist"]
 
 
+def test_each_step_names_its_own_rollback_command():
+    assert [tls.step_name(s) for s in tls.STEPS] == ["ingress", "kubelet-worker", "kubelet-master", "api"]
+    assert plan(1, current=[ingresscontroller()])["lines"][-1].startswith("Undo: just tls-ingress-rollback ")
+    assert plan(2)["lines"][-1].startswith("Undo: just tls-kubelet-worker-rollback ")
+    with pytest.raises(ValueError):
+        tls.step_name("0")
+
+
 def test_step_2_plan_creates_a_kubeletconfig_and_knows_its_pools():
     p = plan(2)
     assert not p["existed"] and p["pools"] == ["worker"] and p["machines"] == 2
@@ -336,7 +344,15 @@ def test_verify_targets_cover_every_changed_surface():
     names = [t["name"] for t in tls.verify_targets(raw, PARAMS, "oauth.apps.example.com")]
     assert names == ["ingress", "kubelet-worker", "kubelet-master", "api", "oauth", "etcd", "kube-controller-manager",
                      "kube-scheduler"]
+    assert [t["name"] for t in tls.verify_targets(raw, PARAMS, "oauth.apps.example.com", "4")] == [
+        "api", "oauth", "etcd", "kube-controller-manager", "kube-scheduler"]
+    assert [t["name"] for t in tls.verify_targets(raw, PARAMS, None, 1)] == ["ingress"]
+    assert [t["name"] for t in tls.verify_targets(raw, PARAMS, None, "3")] == ["kubelet-master"]
+    assert len(tls.verify_targets(raw, PARAMS, "oauth.apps.example.com", "")) == 8
+    with pytest.raises(ValueError):
+        tls.verify_targets(raw, PARAMS, None, "5")
     hosted = dict(raw, infrastructure=[infrastructure("AWS", "External")])
+    assert tls.verify_targets(hosted, PARAMS, None, "4") == []
     assert [t["name"] for t in tls.verify_targets(hosted, PARAMS)] == ["ingress", "kubelet-worker"]
     assert tls.test_node(NODES) == "n3" and tls.test_node(NODES[:2]) is None
 

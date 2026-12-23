@@ -26,12 +26,14 @@ ITEMS='#Start here
 7|verify-backup|Check the newest backup against its checksums
 #TLS 1.3
 8|tls-preflight|Check whether each TLS 1.3 step can run (changes nothing)
-9|tls-dry-run|Show what a step would change (dry run, changes nothing)
-10|tls-apply|Apply one step (asks first, backs up, waits, verifies)
-11|tls-verify|Test TLS handshakes on every changed surface (changes nothing)
-12|tls-rollback|Undo one step from its backup (asks first)
+9|tls-@-dry-run|Show what one step would change (dry run, changes nothing)
+10|tls-@-apply|Apply one step (asks first, backs up, waits, verifies)
+11|tls-@-verify|Test TLS handshakes on one step (changes nothing)
+12|tls-@-rollback|Undo one step from its backup (asks first)
+13|tls-verify|Test TLS handshakes on every step (changes nothing)
+14|ssh-verify|Check SSH to the control-plane nodes (break-glass access)
 #Develop
-13|check|Run the fast CI checks (tests, lint, public-safety)'
+15|check|Run the fast CI checks (tests, lint, public-safety)'
 
 while true; do
   echo
@@ -51,15 +53,20 @@ while true; do
     *)
       recipe=$(echo "$ITEMS" | awk -F'|' -v k="$choice" '$1 == k {print $2}')
       if [[ -z $recipe ]]; then echo "No option $choice"; continue; fi
-      step=""
-      case "$recipe" in
-        tls-dry-run|tls-apply|tls-rollback)
-          printf 'Step (1 ingress, 2 compute kubelets, 3 control-plane kubelets, 4 control plane): '; read -r step
-          if [[ ! $step =~ ^[1-4]$ ]]; then echo "No step $step"; continue; fi ;;
-      esac
-      echo "${dim}\$ just $recipe${step:+ $step}${off}"
-      # shellcheck disable=SC2086
-      just "$recipe" $step
+      # tls-@-apply: ask which step, then put its name in place of the @.
+      if [[ $recipe == *@* ]]; then
+        printf 'Step (1 ingress, 2 kubelet-worker, 3 kubelet-master, 4 api): '; read -r step
+        case "$step" in
+          1|ingress) name=ingress ;;
+          2|kubelet-worker) name=kubelet-worker ;;
+          3|kubelet-master) name=kubelet-master ;;
+          4|api) name=api ;;
+          *) echo "No step $step"; continue ;;
+        esac
+        recipe="${recipe%%@*}${name}${recipe#*@}"
+      fi
+      echo "${dim}\$ just $recipe${off}"
+      just "$recipe"
       printf '\n%sPress Enter for the menu%s' "$dim" "$off"; read -r _ ;;
   esac
 done

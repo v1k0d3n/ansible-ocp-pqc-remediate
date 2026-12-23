@@ -37,24 +37,27 @@ every cluster secret: move it to encrypted storage.
 
 ## Move the cluster to TLS 1.3
 
-Four steps, one at a time, in order: 1 ingress, 2 compute kubelets,
-3 control-plane kubelets, 4 control plane. Steps 2 to 4 reboot nodes.
-Read [docs/TLS.md](docs/TLS.md) before the first one.
+Four steps, one at a time, in this order. Read [docs/TLS.md](docs/TLS.md)
+before the first one.
+
+| Step | Commands start with | Effect |
+|---|---|---|
+| 1 | `tls-ingress` | Router pods redeploy |
+| 2 | `tls-kubelet-worker` | Compute nodes reboot, one at a time |
+| 3 | `tls-kubelet-master` | Control-plane nodes reboot, one at a time |
+| 4 | `tls-api` | The control plane rolls out, then nodes reboot |
+
+Each step has the same four commands:
 
 ```sh
-just tls-preflight        # which steps can run, and why not (changes nothing)
-just tls-dry-run 1        # shows the change, server-side dry run (changes nothing)
-just tls-apply 1          # asks, backs up, applies, waits, verifies
-just tls-verify           # tests real TLS handshakes (changes nothing)
+just tls-preflight            # which steps can run, and why not (changes nothing)
+just tls-ingress-dry-run      # shows the change, server-side dry run (changes nothing)
+just tls-ingress-apply        # asks, backs up, applies, waits, verifies
+just tls-ingress-verify       # tests real TLS handshakes (changes nothing)
+just tls-ingress-rollback     # asks, restores the saved state, waits
 ```
 
-Repeat the dry run and the apply for steps 2, 3 and 4.
-
-Undo a step, newest first:
-
-```sh
-just tls-rollback 1       # asks, restores the saved state, waits
-```
+Finish one step before you start the next. Undo in reverse order.
 
 A failed step stops and prints the rollback command. Nothing rolls back by
 itself.

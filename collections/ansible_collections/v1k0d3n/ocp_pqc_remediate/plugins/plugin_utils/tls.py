@@ -30,6 +30,8 @@ from ansible_collections.v1k0d3n.ocp_pqc_remediate.plugins.plugin_utils import e
 FIELD_MANAGER = "tls13-prep"
 MODERN = {"type": "Modern", "modern": {}}
 STEPS = ("1", "2", "3", "4")
+# The name of each step in the just commands: just tls-<name>-<action>.
+STEP_NAMES = {"1": "ingress", "2": "kubelet-worker", "3": "kubelet-master", "4": "api"}
 NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 POOL_LABEL = "pools.operator.machineconfiguration.openshift.io/%s"
 INGRESS_NAMESPACE = "openshift-ingress-operator"
@@ -927,7 +929,7 @@ def change_plan(step, pf, gate_result, params, current, pools, kubeapiserver=Non
     lines.extend(t.format(ic=params["ingress_controller"], pools=", ".join(with_machines)) for t in IMPACT[step])
     if step == "4" and reboot:
         lines.append("Pools that will reboot: %s" % ", ".join(reboot))
-    lines.append("Undo: just tls-rollback %s   (API unreachable: docs/BREAK-GLASS.md)" % step)
+    lines.append("Undo: just tls-%s-rollback   (API unreachable: docs/BREAK-GLASS.md)" % STEP_NAMES[step])
     return {
         "step": step, "mode": mode, "object": obj, "existed": existing is not None, "prev_profile": previous,
         "definition": step_definition(step, params), "patch": profile_patch(dict(MODERN)),
@@ -1136,8 +1138,24 @@ def step_targets(step, nodes, pools, infrastructure, probe_host):
     return [_target("api", api, 4)] if api else []
 
 
-def verify_targets(raw, params, oauth_host=None):
-    """Every surface the steps change, for a full check."""
+def step_name(step):
+    step = str(step)
+    if step not in STEPS:
+        raise ValueError("tls_step must be 1, 2, 3 or 4 (got %s)" % step)
+    return STEP_NAMES[step]
+
+
+def verify_targets(raw, params, oauth_host=None, step=None):
+    """Every surface the steps change, for a full check. With step: only
+    the surfaces of that step."""
+    targets = _all_targets(raw, params, oauth_host)
+    if step in (None, ""):
+        return targets
+    step_name(step)
+    return [t for t in targets if t["step"] == str(step)]
+
+
+def _all_targets(raw, params, oauth_host=None):
     nodes = raw.get("nodes") or []
     infra = (raw.get("infrastructure") or [None])[0]
     hosted = _get(infra, "status", "controlPlaneTopology") == "External"

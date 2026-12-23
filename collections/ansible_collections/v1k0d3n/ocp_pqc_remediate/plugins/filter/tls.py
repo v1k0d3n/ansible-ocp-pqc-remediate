@@ -188,9 +188,13 @@ def tls_step_targets(step, nodes, pools, infrastructure, probe_host=None):
     return tls.step_targets(step, nodes, pools, _first(infrastructure), probe_host or None)
 
 
-def tls_verify_targets(raw, params):
+def tls_verify_targets(raw, params, step=""):
     oauth_host = tls.route_host(raw.get("routes"), "openshift-authentication", "oauth-openshift")
-    return tls.verify_targets(raw, params, oauth_host)
+    return tls.verify_targets(raw, params, oauth_host, step)
+
+
+def tls_step_name(step):
+    return tls.step_name(step)
 
 
 def tls_test_node(nodes):
@@ -212,4 +216,4 @@ class FilterModule(object):
             tls_recent_backup, tls_dry_run_answers, tls_gate, tls_change, tls_step_object, tls_backup_state,
             tls_object_unchanged, tls_wait_seconds, tls_saved_backups, tls_latest_backup, tls_rollback_plan,
             tls_rollback_check, tls_break_glass, tls_handshake_command, tls_step_targets, tls_verify_targets,
-            tls_handshake_report, tls_test_node, tls_tools_image)}
+            tls_handshake_report, tls_test_node, tls_tools_image, tls_step_name)}

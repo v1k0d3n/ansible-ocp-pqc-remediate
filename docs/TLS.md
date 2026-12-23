@@ -3,14 +3,25 @@
 TLS 1.3 only is the `Modern` TLS profile. It is four changes, applied one at
 a time, in order:
 
-| Step | Changes | Effect |
-|---|---|---|
-| 1 | IngressController | Router pods redeploy |
-| 2 | Kubelet, compute pool | Every node in the pool is drained and rebooted, one at a time |
-| 3 | Kubelet, control-plane pool | Every node in the pool is drained and rebooted, one at a time |
-| 4 | APIServer (control plane) | The control plane rolls out, then pools whose node files follow the profile reboot |
+| Step | Commands start with | Changes | Effect |
+|---|---|---|---|
+| 1 | `tls-ingress` | IngressController | Router pods redeploy |
+| 2 | `tls-kubelet-worker` | Kubelet, compute pool | Every node in the pool is drained and rebooted, one at a time |
+| 3 | `tls-kubelet-master` | Kubelet, control-plane pool | Every node in the pool is drained and rebooted, one at a time |
+| 4 | `tls-api` | APIServer (control plane) | The control plane rolls out, then pools whose node files follow the profile reboot |
 
-Every step:
+Each step has the same commands. For step 1:
+
+| Command | Does | Changes the cluster |
+|---|---|---|
+| `just tls-ingress-dry-run` | Shows the change and tries it with a server-side dry run | No |
+| `just tls-ingress-apply` | Asks, backs up, applies, waits, verifies | Yes |
+| `just tls-ingress-verify` | Tests real TLS handshakes on this step's endpoints | No |
+| `just tls-ingress-rollback` | Asks, restores the saved state, waits | Yes |
+
+Finish one step, and its reboots, before you start the next.
+
+Every apply:
 
 1. Runs the preflight and refuses unless the step is allowed.
 2. Shows the change and tries it with a server-side dry run.
@@ -88,12 +99,27 @@ The summary gives each step one status:
 
 ## 3. Apply steps 1 to 3
 
-For each step, in order:
+One step at a time, in order:
 
 ```sh
-just tls-dry-run 1     # shows the change, server-side dry run, no change
-just tls-apply 1       # asks, backs up, applies, waits, verifies
+# Step 1: ingress
+just tls-ingress-dry-run
+just tls-ingress-apply
+just tls-ingress-verify
+
+# Step 2: kubelet, compute nodes (the pool reboots)
+just tls-kubelet-worker-dry-run
+just tls-kubelet-worker-apply
+just tls-kubelet-worker-verify
+
+# Step 3: kubelet, control-plane nodes (the pool reboots)
+just tls-kubelet-master-dry-run
+just tls-kubelet-master-apply
+just tls-kubelet-master-verify
 ```
+
+The apply already tests its own endpoints at the end. Run the verify
+command to test them again at any time.
 
 It ends with `STEP <n> COMPLETE` or `STEP <n> DID NOT COMPLETE`. On the
 second, read the message and decide whether to run the printed rollback
@@ -124,28 +150,44 @@ and file that will change. Plan Step 4 like a node update.
 3. Save the break-glass command. Keep a copy outside the cluster:
 
    ```sh
-   just tls-break-glass
+   just tls-api-break-glass
    ```
 
-4. Confirm SSH or console access to a control-plane node.
+4. Confirm SSH access to every control-plane node (or use the platform
+   console):
+
+   ```sh
+   just ssh-verify
+   ```
+
 5. Run the preflight. Read every `RISK` line under Step 4.
 6. Apply:
 
    ```sh
-   just tls-dry-run 4 -e tls_accept_risks=true
-   just tls-apply 4 -e tls_accept_risks=true
+   just tls-api-dry-run -e tls_accept_risks=true
+   just tls-api-apply -e tls_accept_risks=true
+   just tls-api-verify
    ```
 
 ## 5. Verify
 
 ```sh
-just tls-verify
+just tls-verify               # every step
+just tls-ingress-verify       # one step: also tls-kubelet-worker-verify,
+                              # tls-kubelet-master-verify, tls-api-verify
 ```
 
 It tests a real TLS 1.2 handshake against each surface the steps change,
 from one control-plane node, with the node's own OpenSSL. It changes nothing
 except one temporary pod. It exits non-zero unless every endpoint answered
 and rejected TLS 1.2.
+
+| Command | Endpoints |
+|---|---|
+| `tls-ingress-verify` | The router, through a route |
+| `tls-kubelet-worker-verify` | The kubelet of one compute node |
+| `tls-kubelet-master-verify` | The kubelet of one control-plane node |
+| `tls-api-verify` | API server, OAuth, etcd, kube-controller-manager, kube-scheduler |
 
 | RESULT | Means | Action |
 |---|---|---|
@@ -167,12 +209,15 @@ audit: [ansible-ocp-pqc-compliance](https://github.com/v1k0d3n/ansible-ocp-pqc-c
 Undo in reverse order: 4, then 3 and 2, then 1.
 
 ```sh
-just tls-rollback 4 -e tls_dry_run=true     # server-side dry run, no change
-just tls-rollback 4                         # asks, restores, waits, checks
+just tls-api-rollback -e tls_dry_run=true     # server-side dry run, no change
+just tls-api-rollback                         # asks, restores, waits, checks
+just tls-kubelet-master-rollback
+just tls-kubelet-worker-rollback
+just tls-ingress-rollback
 ```
 
 - It uses the newest backup of that step that was applied to this cluster.
-  To name one: `-e tls_backup=tls-backups/<folder>`. `just tls-backups` lists them.
+  To name one: `-e tls_backup=tls-backups/<folder>`. `just tls-backup-list` lists them.
 - A profile that was unset before is removed. A profile that was set before
   gets its exact previous value back.
 - A KubeletConfig the apply created is deleted. An existing one it changed
@@ -195,6 +240,26 @@ oc patch apiserver cluster --type=json \
   -p '[{"op":"remove","path":"/spec/tlsSecurityProfile"}]'
 oc delete kubeletconfig tls13-prep-<pool>
 ```
+
+## SSH access to the control-plane nodes
+
+The break-glass restore runs on a control-plane node. Check that you can
+get there before Step 4:
+
+```sh
+just ssh-verify
+```
+
+It logs in to every control-plane node as `core` and looks for the recovery
+kubeconfig. It never asks for a password or to accept a host key: it fails
+and says why. It exits non-zero unless every node answers.
+
+- It changes nothing. Like any SSH login, each one is recorded on the node,
+  and OpenShift marks a node that was accessed over SSH.
+- Another address or login: `-e ssh_check_address_type=Hostname`,
+  `-e ssh_check_user=<name>`.
+- Through a bastion: set `ProxyJump` for the nodes in `~/.ssh/config`.
+- No SSH by design: confirm access through the platform console instead.
 
 ## Settings
 
@@ -226,7 +291,7 @@ leave it out of the health checks and the final stability wait:
 
 ```sh
 just tls-preflight -e tls_ignore_operators=insights
-just tls-apply 1 -e tls_ignore_operators=insights
+just tls-ingress-apply -e tls_ignore_operators=insights
 ```
 
 It is listed as `WARN`, never as `PASS`. Separate several names with
@@ -245,7 +310,7 @@ MachineConfigs and blocks the step.
 preflight names it:
 
 ```sh
-just tls-apply 2 -e tls_patch_existing=<name>
+just tls-kubelet-worker-apply -e tls_patch_existing=<name>
 ```
 
 The backup records its previous value, and the rollback restores it. If
@@ -263,7 +328,7 @@ field-manager conflict and the step is blocked. After you confirm nothing
 will set it back:
 
 ```sh
-just tls-apply <step> -e tls_take_ownership=true
+just tls-ingress-apply -e tls_take_ownership=true
 ```
 
 The backup records the previous value, and the rollback restores it.
@@ -273,9 +338,12 @@ The backup records the previous value, and the rollback restores it.
 | Playbook | Extra variables |
 |---|---|
 | `tls_preflight.yml` | none |
-| `tls_apply.yml` | `tls_step`, `tls_confirm: true`, and `tls_accept_risks: true` when you accept the `RISK` lines |
-| `tls_rollback.yml` | `tls_step`, `tls_confirm: true` |
-| `tls_verify.yml` | none |
+| `tls_apply.yml` | `tls_step` (1 to 4), `tls_confirm: true`, and `tls_accept_risks: true` when you accept the `RISK` lines |
+| `tls_rollback.yml` | `tls_step` (1 to 4), `tls_confirm: true` |
+| `tls_verify.yml` | none for every step, or `tls_step` (1 to 4) for one |
+
+The `just` commands pass the step for you: `tls-ingress` is 1,
+`tls-kubelet-worker` is 2, `tls-kubelet-master` is 3, `tls-api` is 4.
 
 Use a cluster-admin "OpenShift or Kubernetes API Bearer Token" credential.
 

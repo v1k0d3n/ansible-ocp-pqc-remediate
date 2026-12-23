@@ -1,0 +1,10 @@
+---
+# The login on the nodes. Red Hat Enterprise Linux CoreOS uses core.
+ssh_check_user: core
+
+# Which address of each Node to connect to: InternalIP, ExternalIP,
+# Hostname, InternalDNS or ExternalDNS.
+ssh_check_address_type: InternalIP
+
+# Seconds to wait for each connection.
+ssh_check_timeout: 10

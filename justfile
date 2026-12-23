@@ -51,6 +51,11 @@ access: _venv
 access-tls: _venv
     {{ play }} access_check.yml -e access_check_profile=tls
 
+# Check SSH as core to every control-plane node, and the recovery kubeconfig on it (break-glass access)
+[group('cluster access')]
+ssh-verify *args: _venv
+    {{ play }} ssh_verify.yml "$@"
+
 # Show what the etcd backup would do, and anything that blocks it (read-only)
 [group('etcd backup')]
 etcd-backup-plan *args: _venv
@@ -86,35 +91,100 @@ verify-backup run="":
 tls-preflight *args: _venv
     {{ play }} tls_preflight.yml "$@"
 
-# Show what a step would change and try it with a server-side dry run (changes nothing): just tls-dry-run 1
-[group('tls 1.3')]
-tls-dry-run step *args: _venv
-    {{ play }} tls_apply.yml -e tls_step="$1" -e tls_dry_run=true "${@:2}"
-
-# Apply one step, 1 to 4 (asks first, backs up, applies, waits, verifies): just tls-apply 1
-[group('tls 1.3')]
-tls-apply step *args: _venv
-    {{ play }} tls_apply.yml -e tls_step="$1" "${@:2}"
-
-# Test real TLS handshakes on every surface the steps change (changes nothing)
+# Test real TLS handshakes on every surface the four steps change (changes nothing)
 [group('tls 1.3')]
 tls-verify *args: _venv
     {{ play }} tls_verify.yml "$@"
 
-# Undo one step from its backup (asks first): just tls-rollback 1
+# List the states saved by the apply commands
 [group('tls 1.3')]
-tls-rollback step *args: _venv
-    {{ play }} tls_rollback.yml -e tls_step="$1" "${@:2}"
+tls-backup-list:
+    @ls -1 tls-backups 2>/dev/null || echo "No TLS backups yet. They are written by the apply commands."
 
-# Print the node-level restore of the control-plane TLS profile (changes nothing)
-[group('tls 1.3')]
-tls-break-glass *args: _venv
+# Step 1: show the change to the IngressController and try it with a server-side dry run (changes nothing)
+[group('tls 1.3 step 1: ingress')]
+tls-ingress-dry-run *args: _venv
+    {{ play }} tls_apply.yml -e tls_step=1 -e tls_dry_run=true "$@"
+
+# Step 1: move the IngressController to TLS 1.3 (asks first, backs up, applies, waits, verifies). Router pods redeploy
+[group('tls 1.3 step 1: ingress')]
+tls-ingress-apply *args: _venv
+    {{ play }} tls_apply.yml -e tls_step=1 "$@"
+
+# Step 1: test real TLS handshakes on this step's endpoints (changes nothing)
+[group('tls 1.3 step 1: ingress')]
+tls-ingress-verify *args: _venv
+    {{ play }} tls_verify.yml -e tls_step=1 "$@"
+
+# Step 1: undo the change from its backup (asks first, restores, waits)
+[group('tls 1.3 step 1: ingress')]
+tls-ingress-rollback *args: _venv
+    {{ play }} tls_rollback.yml -e tls_step=1 "$@"
+
+# Step 2: show the change to the kubelets of the compute pool and try it with a server-side dry run (changes nothing)
+[group('tls 1.3 step 2: kubelet, compute nodes')]
+tls-kubelet-worker-dry-run *args: _venv
+    {{ play }} tls_apply.yml -e tls_step=2 -e tls_dry_run=true "$@"
+
+# Step 2: move the kubelets of the compute pool to TLS 1.3 (asks first, backs up, applies, waits, verifies). The pool's nodes reboot, one at a time
+[group('tls 1.3 step 2: kubelet, compute nodes')]
+tls-kubelet-worker-apply *args: _venv
+    {{ play }} tls_apply.yml -e tls_step=2 "$@"
+
+# Step 2: test real TLS handshakes on this step's endpoints (changes nothing)
+[group('tls 1.3 step 2: kubelet, compute nodes')]
+tls-kubelet-worker-verify *args: _venv
+    {{ play }} tls_verify.yml -e tls_step=2 "$@"
+
+# Step 2: undo the change from its backup (asks first, restores, waits)
+[group('tls 1.3 step 2: kubelet, compute nodes')]
+tls-kubelet-worker-rollback *args: _venv
+    {{ play }} tls_rollback.yml -e tls_step=2 "$@"
+
+# Step 3: show the change to the kubelets of the control-plane pool and try it with a server-side dry run (changes nothing)
+[group('tls 1.3 step 3: kubelet, control-plane nodes')]
+tls-kubelet-master-dry-run *args: _venv
+    {{ play }} tls_apply.yml -e tls_step=3 -e tls_dry_run=true "$@"
+
+# Step 3: move the kubelets of the control-plane pool to TLS 1.3 (asks first, backs up, applies, waits, verifies). The pool's nodes reboot, one at a time
+[group('tls 1.3 step 3: kubelet, control-plane nodes')]
+tls-kubelet-master-apply *args: _venv
+    {{ play }} tls_apply.yml -e tls_step=3 "$@"
+
+# Step 3: test real TLS handshakes on this step's endpoints (changes nothing)
+[group('tls 1.3 step 3: kubelet, control-plane nodes')]
+tls-kubelet-master-verify *args: _venv
+    {{ play }} tls_verify.yml -e tls_step=3 "$@"
+
+# Step 3: undo the change from its backup (asks first, restores, waits)
+[group('tls 1.3 step 3: kubelet, control-plane nodes')]
+tls-kubelet-master-rollback *args: _venv
+    {{ play }} tls_rollback.yml -e tls_step=3 "$@"
+
+# Step 4: show the change to the API server and control plane and try it with a server-side dry run (changes nothing)
+[group('tls 1.3 step 4: API server and control plane')]
+tls-api-dry-run *args: _venv
+    {{ play }} tls_apply.yml -e tls_step=4 -e tls_dry_run=true "$@"
+
+# Step 4: move the API server and control plane to TLS 1.3 (asks first, backs up, applies, waits, verifies). The control plane rolls out, then nodes reboot
+[group('tls 1.3 step 4: API server and control plane')]
+tls-api-apply *args: _venv
+    {{ play }} tls_apply.yml -e tls_step=4 "$@"
+
+# Step 4: test real TLS handshakes on this step's endpoints (changes nothing)
+[group('tls 1.3 step 4: API server and control plane')]
+tls-api-verify *args: _venv
+    {{ play }} tls_verify.yml -e tls_step=4 "$@"
+
+# Step 4: undo the change from its backup (asks first, restores, waits)
+[group('tls 1.3 step 4: API server and control plane')]
+tls-api-rollback *args: _venv
+    {{ play }} tls_rollback.yml -e tls_step=4 "$@"
+
+# Step 4: print the node-level restore of the API server TLS profile, for when the API is unreachable (changes nothing)
+[group('tls 1.3 step 4: API server and control plane')]
+tls-api-break-glass *args: _venv
     {{ play }} tls_break_glass.yml "$@"
-
-# List the states saved by tls-apply
-[group('tls 1.3')]
-tls-backups:
-    @ls -1 tls-backups 2>/dev/null || echo "No TLS backups yet: just tls-apply <step>"
 
 # Unit tests
 [group('develop')]
@@ -143,7 +213,7 @@ public-safe:
 # The fast CI checks (CI also runs sanity)
 [group('develop')]
 check: public-safe test lint
-    {{ play }} --syntax-check access_check.yml etcd_backup.yml tls_preflight.yml tls_apply.yml tls_rollback.yml tls_verify.yml tls_break_glass.yml
+    {{ play }} --syntax-check access_check.yml etcd_backup.yml tls_preflight.yml tls_apply.yml tls_rollback.yml tls_verify.yml tls_break_glass.yml ssh_verify.yml
 
 # Install dev tools too (lint, tests)
 [group('develop')]

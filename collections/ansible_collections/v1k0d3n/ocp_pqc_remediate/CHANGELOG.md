@@ -5,20 +5,26 @@
 Apply, verify and rollback of the TLS 1.3 change, ported from
 ocp-pqc-upgrades.
 
-- `tls_apply.yml` (`just tls-apply <step>`, `just tls-dry-run <step>`): runs
+- One `just` command for each step and action:
+  `tls-<ingress|kubelet-worker|kubelet-master|api>-<dry-run|apply|verify|rollback>`.
+- `tls_apply.yml` (`just tls-ingress-apply`, `just tls-ingress-dry-run`): runs
   the preflight, shows the change, tries it with a server-side dry run, asks
   for a typed confirmation, saves the exact previous state, applies only the
   TLS profile field, waits for the rollout with a time limit, and tests real
   TLS handshakes. A failure stops and prints the rollback command. Nothing
   rolls back by itself.
-- `tls_rollback.yml` (`just tls-rollback <step>`): restores the saved state.
+- `tls_rollback.yml` (`just tls-ingress-rollback`): restores the saved state.
   A profile that was unset is removed, one that was set gets its exact value
   back, a KubeletConfig the apply created is deleted. Refuses a backup from
   another cluster or another step.
-- `tls_verify.yml` (`just tls-verify`): TLS 1.2 and post-quantum hybrid
-  handshakes against every surface the steps change.
-- `tls_break_glass.yml` (`just tls-break-glass`): prints the node-level
+- `tls_verify.yml` (`just tls-verify`, `just tls-ingress-verify`): TLS 1.2
+  and post-quantum hybrid handshakes against every surface the steps change,
+  or the surfaces of one step.
+- `tls_break_glass.yml` (`just tls-api-break-glass`): prints the node-level
   restore of the control-plane profile. Needs no API access with a backup.
+- `ssh_check` role and `ssh_verify.yml` (`just ssh-verify`): checks SSH as
+  `core` to every control-plane node and the recovery kubeconfig on it, the
+  access a break-glass restore needs.
 - `tls_rollout` module: one read-only check of a rollout, for the waits. An
   unreachable API counts as "still running", not as a failure.
 - `tls_patch_existing` and `tls_take_ownership` now work: add the profile

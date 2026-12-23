@@ -1,29 +1,30 @@
 # Break-glass recovery
 
 Use this when the API cannot be reached after a control-plane TLS change
-(Step 4) and `just tls-rollback 4` cannot run.
+(Step 4) and `just tls-api-rollback` cannot run.
 
 ## Before a control-plane change
 
 1. Take an etcd backup: `just etcd-backup`. See [ETCD-BACKUP.md](ETCD-BACKUP.md).
 2. Keep the installer's `auth/kubeconfig` (certificate-based, no OAuth
    needed) where you can use it.
-3. Confirm SSH or console access to a control-plane node.
+3. Confirm SSH access to every control-plane node: `just ssh-verify`. Or
+   confirm access through the platform console.
 4. Run `just tls-preflight`. It confirms the recovery kubeconfig is on a
    control-plane node.
 5. Save the break-glass command for your cluster. Keep it outside the
    cluster:
 
    ```sh
-   just tls-break-glass
+   just tls-api-break-glass
    ```
 
-   `just tls-apply 4` also writes it to
+   `just tls-api-apply` also writes it to
    `tls-backups/<time>-step4/break-glass.txt`. After Step 4, with the API
    unreachable, print it from that backup (needs no API access):
 
    ```sh
-   just tls-break-glass -e tls_backup=tls-backups/<time>-step4
+   just tls-api-break-glass -e tls_backup=tls-backups/<time>-step4
    ```
 
 ## `oc` cannot reach the API after the change
@@ -32,10 +33,10 @@ Use this when the API cannot be reached after a control-plane TLS change
    single-node cluster it is unavailable for several minutes at a time.
 2. Try the installer kubeconfig:
    `oc --kubeconfig <install-dir>/auth/kubeconfig get co`. If it works, run
-   `KUBECONFIG=<install-dir>/auth/kubeconfig just tls-rollback 4`.
+   `KUBECONFIG=<install-dir>/auth/kubeconfig just tls-api-rollback`.
 3. If your client cannot do TLS 1.3 (very old `oc` or `kubectl`, a RHEL 7
    host), use a current `oc` from a current host. Then run
-   `just tls-rollback 4`.
+   `just tls-api-rollback`.
 4. If nothing outside the cluster reaches the API, run the saved break-glass
    command on a control-plane node:
 
@@ -74,9 +75,9 @@ Use this when the API cannot be reached after a control-plane TLS change
 1. `oc get mcp` and `oc get nodes`. The Machine Config Operator updates one
    node at a time and stops when a node fails, so the other nodes keep
    running.
-2. `just tls-rollback 2` (or `3`).
+2. `just tls-kubelet-worker-rollback` (or `tls-kubelet-master-rollback`).
 3. If the node stays `NotReady`, open a Red Hat support case.
 
 ## Routes fail after the ingress change
 
-The API is not affected. `just tls-rollback 1`.
+The API is not affected. `just tls-ingress-rollback`.

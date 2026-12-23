@@ -2,6 +2,12 @@
 # Tests real TLS handshakes against each surface the steps change. Changes
 # nothing except one temporary pod. Fails unless every endpoint answered and
 # rejected TLS 1.2.
+- name: Check the options
+  ansible.builtin.assert:
+    that: tls_step | string in ['', '1', '2', '3', '4']
+    fail_msg: tls_step must be empty (every surface) or 1, 2, 3 or 4.
+    quiet: true
+
 - name: Check the settings
   ansible.builtin.include_tasks: params.yml
 
@@ -18,11 +24,18 @@
 
 - name: Choose the endpoints
   ansible.builtin.set_fact:
-    tls_targets: "{{ tls_verify_raw | v1k0d3n.ocp_pqc_remediate.tls_verify_targets(tls_params) }}"
+    tls_targets: "{{ tls_verify_raw | v1k0d3n.ocp_pqc_remediate.tls_verify_targets(tls_params, tls_step | string) }}"
     tls_test_nodes: "{{ tls_verify_raw.nodes }}"
     tls_test_image: "{{ (tls_verify_raw.tools | first | default({}) | v1k0d3n.ocp_pqc_remediate.tls_tools_image) }}"
   vars:
     tls_verify_raw: "{{ tls_verify_reads.results | v1k0d3n.ocp_pqc_remediate.tls_raw }}"
+
+- name: Stop when this step has nothing to test here
+  ansible.builtin.fail:
+    msg: >-
+      Step {{ tls_step }} has no endpoint to test on this cluster: its pool has no machines,
+      no route was found, or the control plane is hosted. Nothing was tested.
+  when: tls_step | string | length > 0 and tls_targets | length == 0
 
 - name: Run the handshakes
   ansible.builtin.include_tasks: handshakes.yml
@@ -31,8 +44,10 @@
   ansible.builtin.debug:
     msg: "{{ (tls_handshakes.lines + ['',
       'rejected is the goal. HYBRID is the post-quantum hybrid group negotiated over TLS 1.3.',
-      'This covers the surfaces the four steps change. For every other endpoint (operators,',
-      'passthrough routes, workloads) run the audit: ansible-ocp-pqc-compliance.']) | join('\n') }}"
+      ('This covers step ' ~ tls_step ~ ' only. Every surface: just tls-verify.') if tls_step | string | length > 0
+      else 'This covers the surfaces the four steps change.',
+      'For every other endpoint (operators, passthrough routes, workloads) run the audit:',
+      'ansible-ocp-pqc-compliance.']) | join('\n') }}"
 
 - name: Stop unless every endpoint answered and rejected TLS 1.2
   ansible.builtin.fail:
