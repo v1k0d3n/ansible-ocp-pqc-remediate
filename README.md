@@ -9,7 +9,7 @@ the read-only audit. The audit tells you what to fix. This project changes
 the cluster, so it needs cluster-admin, and every playbook shows its plan
 and asks before it changes anything.
 
-Version 0.2.0: etcd backup, and the preflight for the TLS 1.3 change.
+Version 0.2.1: etcd backup, and the preflight for the TLS 1.3 change.
 Applying and rolling back the TLS change come next. Until then, apply it
 with [ocp-pqc-upgrades](https://github.com/v1k0d3n/ocp-pqc-upgrades).
 
