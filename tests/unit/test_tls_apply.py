@@ -6,7 +6,7 @@ import json
 import pytest
 from conftest import (CLUSTER_ID, PARAMS, apiserver, co, cond, infrastructure, ingresscontroller, kubeletconfig,
                       node, pool, route, static_operator, tls_raw)
-from test_tls import GOOD_NODE, all_done, existing_kc, run
+from test_tls import BAD_SSH, GOOD_NODE, all_done, existing_kc, run
 
 from ansible_collections.v1k0d3n.ocp_pqc_remediate.plugins.module_utils import tls_state
 from ansible_collections.v1k0d3n.ocp_pqc_remediate.plugins.plugin_utils import tls
@@ -28,6 +28,28 @@ def test_ready_step_may_run():
 def test_done_and_skipped_steps_do_nothing():
     assert gate(4, run(all_done()))["action"] == "nothing"
     assert gate(2, run(tls_raw(pools=[pool("master"), pool("worker", machines=0)])))["action"] == "nothing"
+
+
+def test_step4_never_runs_without_break_glass_access():
+    for ssh in (BAD_SSH, None, {}):
+        for options in ({}, {"accept_risks": True}, {"accept_risks": True, "take_ownership": True}):
+            g = gate(4, run(ssh=ssh), **options)
+            assert g["action"] == "refuse" and "break-glass access" in g["lines"][1], (ssh, options)
+    assert "cp-b: the node did not accept your SSH key" in "\n".join(gate(4, run(ssh=BAD_SSH), accept_risks=True)["lines"])
+    assert "was not checked" in "\n".join(gate(4, run(ssh=None), accept_risks=True)["lines"])
+    old = run()
+    del old["break_glass"]                                       # a result without the answer is not a pass
+    assert gate(4, old, accept_risks=True)["action"] == "refuse"
+    for step in (1, 2, 3):                                       # the other steps undo through the API
+        assert gate(step, run(ssh=BAD_SSH), accept_risks=True)["action"] == "apply"
+        assert gate(step, run(ssh=None), accept_risks=True)["action"] == "apply"
+
+
+def test_step4_with_stated_console_access_needs_the_risk_accepted():
+    pf = run(params=dict(PARAMS, break_glass_access="console"), ssh=None)
+    assert gate(4, pf)["action"] == "refuse"
+    g = gate(4, pf, accept_risks=True)
+    assert g["action"] == "apply" and "you stated console access" in "\n".join(g["lines"])
 
 
 def test_risk_step_needs_acceptance():

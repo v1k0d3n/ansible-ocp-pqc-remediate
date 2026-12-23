@@ -6,9 +6,11 @@
       - tls_worker_pool is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
       - tls_control_plane_pool is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
       - tls_worker_pool != tls_control_plane_pool
+      - tls_break_glass_access in ['ssh', 'console']
     fail_msg: >-
       tls_ingress_controller, tls_worker_pool and tls_control_plane_pool must be
-      Kubernetes names, and the two pools must differ.
+      Kubernetes names, the two pools must differ, and tls_break_glass_access
+      must be ssh or console.
     quiet: true
 
 - name: Name this run
@@ -17,6 +19,7 @@
       ingress_controller: "{{ tls_ingress_controller }}"
       worker_pool: "{{ tls_worker_pool }}"
       control_plane_pool: "{{ tls_control_plane_pool }}"
+      break_glass_access: "{{ tls_break_glass_access }}"
       ignore_operators: "{{ tls_ignore_operators if tls_ignore_operators is not string
         else (tls_ignore_operators | split(',') | map('trim') | select | list) }}"
     tls_run: "{{ now(utc=true).strftime('%Y%m%dT%H%M%SZ') }}"

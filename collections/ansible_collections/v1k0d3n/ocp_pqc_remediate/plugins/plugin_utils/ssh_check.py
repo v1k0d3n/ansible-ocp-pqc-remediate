@@ -62,6 +62,10 @@ def classify(result):
         return False, "the node has no address of that type (try -e ssh_check_address_type=Hostname)"
     out, err = str(result.get("stdout") or ""), str(result.get("stderr") or "")
     rc = result.get("rc")
+    # ssh falls back to the default keys when the -i file is missing: a
+    # login that works then did not test the key that was asked for.
+    if "not accessible" in err and "Identity file" in err:
+        return False, "the key file was not found (check -e ssh_check_key)"
     if rc == 0 and "RECOVERY=yes" in out.split():
         return True, "SSH works, the recovery kubeconfig is there"
     if rc == 0 and "RECOVERY=no" in out.split():
@@ -72,8 +76,6 @@ def classify(result):
         return False, "ssh did not run: %s" % (result.get("msg") or "no answer")
     if "Host key verification failed" in err or "REMOTE HOST IDENTIFICATION HAS CHANGED" in err:
         return False, "the host key is unknown or changed: connect once by hand and check it"
-    if "not accessible" in err and "Identity file" in err:
-        return False, "the key file was not found (check -e ssh_check_key)"
     if "signing failed" in err or "agent refused operation" in err:
         return False, "your SSH agent did not sign the login: unlock it or approve its prompt"
     if "Permission denied" in err:
@@ -87,15 +89,18 @@ def classify(result):
 def report(results, user="core"):
     """{ok, lines} from the registered loop. ok only when every
     control-plane node answered and has the recovery kubeconfig."""
-    lines, good = [], 0
+    lines, good, failed = [], 0, []
     for r in results or []:
         item = r.get("item") or {}
         ok, text = classify(r)
         good += ok
+        if not ok:
+            failed.append({"name": item.get("name"), "text": text})
         lines.append("%s  %s (%s@%s): %s" % ("PASS" if ok else "FAIL", item.get("name"), user,
                                              item.get("addr") or "no address", text))
     if not lines:
-        return {"ok": False, "lines": ["FAIL  no control-plane nodes found (hosted control plane?)"]}
+        return {"ok": False, "passed": 0, "total": 0, "failed": [],
+                "lines": ["FAIL  no control-plane nodes found (hosted control plane?)"]}
     total = len(lines)
     lines.append("")
     if good == total:
@@ -103,4 +108,4 @@ def report(results, user="core"):
     else:
         lines.append("SSH NOT OK: %d of %d control-plane nodes passed. Fix this before Step 4 (the API "
                      "change), or confirm console access to the nodes." % (good, total))
-    return {"ok": good == total, "lines": lines}
+    return {"ok": good == total, "passed": good, "total": total, "failed": failed, "lines": lines}

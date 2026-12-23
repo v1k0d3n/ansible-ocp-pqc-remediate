@@ -83,6 +83,8 @@ def ran(rc, stdout="", stderr="", name="cp-a", addr="192.0.2.11"):
     (ran(255, "", "ssh: connect to host 192.0.2.11 port 22: Connection refused"), False, "not reachable"),
     (ran(255, "RECOVERY=yes", "Connection reset by peer"), False, "not reachable"),          # rc decides, not the text
     (ran(1, "", "something else\nlast line"), False, "ssh failed (rc 1): last line"),
+    (ran(0, "RECOVERY=yes", "Warning: Identity file /no/such/key not accessible: No such file or directory."),
+     False, "key file was not found"),                                           # ssh fell back to another key
     ({"item": {"name": "cp-c", "addr": None}, "skipped": True}, False, "no address of that type"),
     ({"item": {"name": "cp-a", "addr": "192.0.2.11"}, "msg": "No such file or directory: ssh"}, False, "ssh did not run"),
 ])
@@ -97,8 +99,11 @@ def test_report_passes_only_when_every_control_plane_node_answers():
     assert good["lines"][-1].startswith("SSH OK: all 2 control-plane nodes")
     mixed = ssh_check.report([ran(0, "RECOVERY=yes"), ran(255, "", "Permission denied (publickey).", name="cp-b")])
     assert not mixed["ok"] and mixed["lines"][1].startswith("FAIL  cp-b") and "1 of 2" in mixed["lines"][-1]
+    assert (good["passed"], good["total"], good["failed"]) == (2, 2, [])
+    assert (mixed["passed"], mixed["total"]) == (1, 2) and mixed["failed"][0]["name"] == "cp-b"
+    assert "did not accept your SSH key" in mixed["failed"][0]["text"]
     none = ssh_check.report([])
-    assert not none["ok"] and "no control-plane nodes found" in none["lines"][0]
+    assert not none["ok"] and "no control-plane nodes found" in none["lines"][0] and none["total"] == 0
     assert not ssh_check.report(None)["ok"]
 
 

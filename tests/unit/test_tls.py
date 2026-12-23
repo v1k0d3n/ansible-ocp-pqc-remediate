@@ -9,15 +9,20 @@ from conftest import (CLUSTER_ID, PARAMS, apiserver, co, infrastructure, ingress
 from ansible_collections.v1k0d3n.ocp_pqc_remediate.plugins.plugin_utils import tls
 
 GOOD_NODE = {"recovery": True, "backup": True, "openssl": "3.5.8"}
+GOOD_SSH = {"ok": True, "passed": 3, "total": 3, "failed": [], "lines": []}
+BAD_SSH = {"ok": False, "passed": 1, "total": 3, "lines": [],
+           "failed": [{"name": "cp-b", "text": "the node did not accept your SSH key"},
+                      {"name": "cp-c", "text": "not reachable (VPN, firewall or bastion?)"}]}
 
 
-def run(raw=None, params=None, node_facts=GOOD_NODE, dry_ok=True, local_backup=None, node_checks=True, dry_runs=None):
+def run(raw=None, params=None, node_facts=GOOD_NODE, dry_ok=True, local_backup=None, node_checks=True, dry_runs=None,
+        ssh=GOOD_SSH):
     raw = raw if raw is not None else tls_raw()
     params = params or PARAMS
     if dry_runs is None:
         dry_runs = [{"step": d["step"], "ok": dry_ok, "msg": ""} for d in tls.preflight_requests(raw, params)["dry_runs"]]
     return tls.preflight(raw, params, node_facts=node_facts, dry_runs=dry_runs, local_backup=local_backup,
-                         node_checks=node_checks)
+                         node_checks=node_checks, ssh=ssh)
 
 
 def status(result):
@@ -598,3 +603,51 @@ def test_dry_run_answers_from_registered_results():
         {"step": "1", "ok": True, "msg": ""}, {"step": "4", "ok": False, "msg": "Failed to apply object: conflict"},
         {"step": "2", "ok": False, "msg": "boom"}]
     assert tls.dry_run_answers(None, None) == []
+
+
+# ------------------------------------------------------ break-glass access
+def test_step4_passes_break_glass_access_when_ssh_works_on_every_control_plane_node():
+    r = run()
+    assert r["break_glass"] == "ssh" and "break-glass access: SSH from here works on all 3" in "\n".join(r["lines"])
+    assert "break-glass access" not in reasons(r, "4")
+
+
+def test_step4_is_blocked_when_ssh_fails_and_the_other_steps_are_not():
+    r = run(ssh=BAD_SSH)
+    assert r["break_glass"] == "failed" and status(r)[:3] == ["READY", "READY", "READY"] and status(r)[3] == "BLOCK"
+    text = reasons(r, "4", "BLOCK")
+    assert "passed on 1 of 3" in text and "cp-b: the node did not accept your SSH key" in text
+    assert "just ssh-verify" in text and "tls_break_glass_access=console" in text
+    assert [x["code"] for x in r["steps"]["4"]["reasons"] if x["level"] == "BLOCK"] == ["break_glass"]
+    assert not r["fail"]                                         # the other steps may still run
+
+
+def test_step4_break_glass_access_not_checked_is_said_and_never_counts_as_checked():
+    r = run(ssh=None)
+    assert r["break_glass"] == "unchecked" and "not checked in this run" in "\n".join(r["lines"])
+    assert tls.preflight(tls_raw(), PARAMS)["break_glass"] == "unchecked"
+    assert run(ssh={})["break_glass"] == "failed"                # an empty answer is a failed check, not a pass
+
+
+def test_console_access_is_a_stated_risk_and_is_not_checked():
+    params = dict(PARAMS, break_glass_access="console")
+    r = run(params=params, ssh=BAD_SSH)
+    assert r["break_glass"] == "console" and status(r)[3] == "RISK"
+    assert "you stated console access" in reasons(r, "4", "RISK") and "BLOCK" not in str(r["steps"]["4"])
+
+
+def test_break_glass_access_is_not_needed_when_step4_is_done():
+    r = run(all_done(), ssh=BAD_SSH)
+    assert r["break_glass"] == "not needed" and status(r)[3] == "DONE"
+
+
+def test_break_glass_access_setting_is_checked():
+    r = run(params=dict(PARAMS, break_glass_access="none"))
+    assert r["fail"] and "tls_break_glass_access must be ssh or console" in "\n".join(r["lines"])
+
+
+def test_requests_ask_for_the_ssh_check_only_while_step4_is_open():
+    assert tls.preflight_requests(tls_raw(), PARAMS)["ssh"] is True
+    assert tls.preflight_requests(all_done(), PARAMS)["ssh"] is False
+    hosted = tls_raw(infrastructure=[infrastructure(topology="External")], nodes=[node("w1", ("worker",))])
+    assert tls.preflight_requests(hosted, PARAMS)["ssh"] is False

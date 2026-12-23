@@ -1,31 +1,8 @@
 ---
-# Checks the access a break-glass restore needs: SSH from here to every
-# control-plane node, and the recovery kubeconfig on it. Changes nothing.
-# Each login is recorded in the node's logs like any SSH login.
-- name: Read the nodes (read-only)
-  kubernetes.core.k8s_info:
-    api_version: v1
-    kind: Node
-  register: ssh_check_nodes
-
-- name: Choose the control-plane nodes
-  ansible.builtin.set_fact:
-    ssh_check_targets: "{{ ssh_check_nodes.resources | v1k0d3n.ocp_pqc_remediate.ssh_check_targets(ssh_check_address_type) }}"
-
-- name: Log in to each control-plane node and look for the recovery kubeconfig
-  ansible.builtin.command:
-    argv: "{{ item.addr | v1k0d3n.ocp_pqc_remediate.ssh_check_command(ssh_check_user, ssh_check_timeout, ssh_check_key) }}"
-  loop: "{{ ssh_check_targets }}"
-  loop_control:
-    label: "{{ item.name }}"
-  when: item.addr is not none
-  register: ssh_check_runs
-  changed_when: false
-  failed_when: false
-
-- name: Read the answers
-  ansible.builtin.set_fact:
-    ssh_check_result: "{{ ssh_check_runs.results | v1k0d3n.ocp_pqc_remediate.ssh_check_report(ssh_check_user) }}"
+# just ssh-verify: the probe, its report, and a failure unless every
+# control-plane node passed.
+- name: Check SSH to every control-plane node
+  ansible.builtin.include_tasks: probe.yml
 
 - name: Show the result
   ansible.builtin.debug:

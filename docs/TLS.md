@@ -76,6 +76,10 @@ It changes nothing. Every call is a get, a list or a server-side dry run.
 One temporary pod reads three facts from a control-plane node and is
 removed (`-e tls_node_checks=false` creates nothing at all).
 
+It also logs in to every control-plane node over SSH. That is the way back
+if Step 4 leaves the API unreachable. Step 4 is `BLOCK` until it works on
+every node. See [SSH access](#ssh-access-to-the-control-plane-nodes).
+
 Each line starts with its level:
 
 | Level | Means |
@@ -153,14 +157,10 @@ and file that will change. Plan Step 4 like a node update.
    just tls-api-break-glass
    ```
 
-4. Confirm SSH access to every control-plane node (or use the platform
-   console):
-
-   ```sh
-   just ssh-verify
-   ```
-
-5. Run the preflight. Read every `RISK` line under Step 4.
+4. Run the preflight. Read every `RISK` line under Step 4.
+5. Fix a `BLOCK` for break-glass access. Step 4 does not run until SSH from
+   your workstation works on every control-plane node. See
+   [SSH access](#ssh-access-to-the-control-plane-nodes).
 6. Apply:
 
    ```sh
@@ -243,8 +243,16 @@ oc delete kubeletconfig tls13-prep-<pool>
 
 ## SSH access to the control-plane nodes
 
-The break-glass restore runs on a control-plane node. Check that you can
-get there before Step 4:
+The break-glass restore runs on a control-plane node. If the API stops
+answering after Step 4 and you cannot get to a node, the change cannot be
+undone. So this is checked before Step 4, not after:
+
+- `just tls-preflight` runs the check and reports it under Step 4.
+- `just tls-api-dry-run` and `just tls-api-apply` run it again and refuse
+  when it fails. `tls_accept_risks` does not override it.
+- Steps 1 to 3 do not need it: they are undone through the API.
+
+Run the check on its own:
 
 ```sh
 just ssh-verify
@@ -268,7 +276,10 @@ and says why. It exits non-zero unless every node answers.
 - Another address or login: `-e ssh_check_address_type=Hostname`,
   `-e ssh_check_user=<name>`.
 - Through a bastion: set `ProxyJump` for the nodes in `~/.ssh/config`.
-- No SSH by design: confirm access through the platform console instead.
+- No SSH by design: log in on the console of every control-plane node and
+  become root, to prove you can. `core` has no password unless you set one.
+  Then pass `-e tls_break_glass_access=console`. Nothing is checked for
+  you: Step 4 lists it as a `RISK` to accept.
 
 ## Settings
 
@@ -280,6 +291,7 @@ Pass with `-e name=value`.
 | `tls_worker_pool` | `worker` | MachineConfigPool of Step 2 |
 | `tls_control_plane_pool` | `master` | MachineConfigPool of Step 3 |
 | `tls_accept_risks` | `false` | Apply a step that has `RISK` lines |
+| `tls_break_glass_access` | `ssh` | Step 4: `ssh` checks SSH to every control-plane node and blocks when it fails. `console`: you state console access; not checked |
 | `tls_patch_existing` | none | Steps 2 and 3: add the profile to this existing KubeletConfig |
 | `tls_take_ownership` | `false` | Take over a profile field set by another field manager |
 | `tls_dry_run` | `false` | Show the change and dry-run it. No backup, no change |
@@ -289,6 +301,7 @@ Pass with `-e name=value`.
 | `tls_node_checks` | `true` | Preflight: start the temporary pod for the node checks |
 | `tls_ignore_operators` | none | ClusterOperators whose state is not held against the cluster |
 | `tls_etcd_backup_dir` | `backups/` | Where the preflight looks for local etcd backups |
+| `ssh_check_user`, `ssh_check_key`, `ssh_check_address_type`, `ssh_check_timeout` | `core`, none, `InternalIP`, `10` | The SSH check: login, key file, node address, seconds per node |
 | `tls_wait_ingress_minutes` | `30` | Time limit for the router rollout |
 | `tls_wait_pool_minutes` | 60 + 20 per machine | Time limit for a pool rollout |
 | `tls_wait_control_plane_minutes` | 90 + 20 per machine | Time limit for each control-plane wait |
@@ -363,6 +376,10 @@ Step 4 the break-glass command: keep the job output.
 
 Run `tls_apply.yml` with `tls_dry_run: true` first. It shows the preflight
 and the change without making it.
+
+Step 4 checks SSH from the execution environment to every control-plane
+node. Give the job a key the nodes accept (`ssh_check_key`), or set
+`tls_break_glass_access: console` after you confirmed console access.
 
 ## Not supported
 

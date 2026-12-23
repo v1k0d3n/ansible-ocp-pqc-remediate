@@ -62,6 +62,10 @@ Finish one step before you start the next. Undo in reverse order.
 A failed step stops and prints the rollback command. Nothing rolls back by
 itself.
 
+Step 4 runs only when you can reach every control-plane node over SSH. That
+is the way back if the API stops answering. `just tls-preflight` checks it;
+`just ssh-verify` checks only that.
+
 Run `just` on its own for a menu.
 
 ## Docs

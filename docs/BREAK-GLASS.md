@@ -8,10 +8,11 @@ Use this when the API cannot be reached after a control-plane TLS change
 1. Take an etcd backup: `just etcd-backup`. See [ETCD-BACKUP.md](ETCD-BACKUP.md).
 2. Keep the installer's `auth/kubeconfig` (certificate-based, no OAuth
    needed) where you can use it.
-3. Confirm SSH access to every control-plane node: `just ssh-verify`. Or
-   confirm access through the platform console.
-4. Run `just tls-preflight`. It confirms the recovery kubeconfig is on a
-   control-plane node.
+3. Run `just tls-preflight`. It logs in to every control-plane node over
+   SSH and confirms the recovery kubeconfig is there. Step 4 is blocked
+   until that works. To run only this check: `just ssh-verify`.
+4. No SSH by design: log in on the console of every control-plane node and
+   become root, then use `-e tls_break_glass_access=console`.
 5. Save the break-glass command for your cluster. Keep it outside the
    cluster:
 

@@ -77,9 +77,9 @@ def tls_preflight_requests(raw, params):
     return tls.preflight_requests(raw, params)
 
 
-def tls_preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, node_checks=True):
+def tls_preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, node_checks=True, ssh=None):
     return tls.preflight(raw, params, node_facts=node_facts or None, dry_runs=dry_runs or [],
-                         local_backup=local_backup or None, node_checks=bool(node_checks))
+                         local_backup=local_backup or None, node_checks=bool(node_checks), ssh=ssh or None)
 
 
 def tls_node_facts(stdout):

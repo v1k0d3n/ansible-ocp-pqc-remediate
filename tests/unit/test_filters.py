@@ -74,6 +74,9 @@ def test_tls_raw_refuses_a_failed_read():
 def test_tls_preflight_filter_treats_empty_values_as_absent():
     out = TLS["tls_preflight"](tls_raw(), PARAMS, {}, [], "", False)
     assert out["complete"] and "not checked (tls_node_checks=false)" in "\n".join(out["lines"])
+    assert out["break_glass"] == "unchecked"
+    assert TLS["tls_preflight"](tls_raw(), PARAMS, {}, [], "", False, {})["break_glass"] == "unchecked"
+    assert TLS["tls_preflight"](tls_raw(), PARAMS, {}, [], "", False, {"ok": True, "total": 3})["break_glass"] == "ssh"
 
 
 def test_tls_recent_backup_filter_reads_slurped_metadata():

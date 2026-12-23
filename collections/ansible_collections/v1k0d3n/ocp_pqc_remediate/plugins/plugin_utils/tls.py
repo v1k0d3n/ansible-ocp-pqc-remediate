@@ -32,6 +32,9 @@ MODERN = {"type": "Modern", "modern": {}}
 STEPS = ("1", "2", "3", "4")
 # The name of each step in the just commands: just tls-<name>-<action>.
 STEP_NAMES = {"1": "ingress", "2": "kubelet-worker", "3": "kubelet-master", "4": "api"}
+# How you reach a control-plane node when the API does not answer: ssh is
+# checked from here, console is your statement and is not checked.
+BREAK_GLASS_ACCESS = ("ssh", "console")
 NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 POOL_LABEL = "pools.operator.machineconfiguration.openshift.io/%s"
 INGRESS_NAMESPACE = "openshift-ingress-operator"
@@ -67,6 +70,8 @@ def validate_params(params):
             problems.append("tls_%s: '%s' is not a valid Kubernetes name" % (key, value))
     if not problems and params["worker_pool"] == params["control_plane_pool"]:
         problems.append("tls_worker_pool and tls_control_plane_pool must differ")
+    if params.get("break_glass_access", "ssh") not in BREAK_GLASS_ACCESS:
+        problems.append("tls_break_glass_access must be ssh or console (got '%s')" % params.get("break_glass_access"))
     return problems
 
 
@@ -334,7 +339,7 @@ def _one(raw, key):
 
 
 # ------------------------------------------------------------------ preflight
-def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, node_checks=True):
+def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, node_checks=True, ssh=None):
     """Read-only checks before any change.
 
     raw          {key: [objects read with k8s_info]}, plus "machineconfigs"
@@ -345,6 +350,8 @@ def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, no
     dry_runs     [{"step", "ok", "msg"}] answers to the returned dry_runs
                  requests, or None on the first pass.
     local_backup recent_local_backup() result.
+    ssh          ssh_check.report() result: SSH from here to every
+                 control-plane node. None: not checked in this run.
 
     Status of each step:
       READY  safe to apply
@@ -368,6 +375,7 @@ def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, no
         return _result(rep, params, patch_kc, step_pools, {}, None, [], [], dry_runs)
 
     ic_name = params["ingress_controller"]
+    break_glass = "unchecked"
 
     # ---------------------------------------------------------------- cluster
     rep.section("Cluster")
@@ -691,6 +699,31 @@ def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, no
             rep.passed("break-glass kubeconfig present on %s (docs/BREAK-GLASS.md)" % node)
         else:
             rep.set_status("4", "RISK", "break-glass kubeconfig not found on %s" % node)
+        # The way back when the API stops answering: a shell on a
+        # control-plane node. Without it Step 4 cannot be undone.
+        if api_type == "Modern":
+            break_glass = "not needed"
+        elif params.get("break_glass_access", "ssh") == "console":
+            break_glass = "console"
+            rep.set_status("4", "RISK", "break-glass access not checked: you stated console access to every "
+                           "control-plane node (tls_break_glass_access=console). Confirm you can log in there and "
+                           "become root (docs/BREAK-GLASS.md).")
+        elif ssh is None:
+            rep.info("break-glass access (SSH from here to every control-plane node): not checked in this run. "
+                     "just tls-preflight and Step 4 check it.")
+        elif ssh.get("ok"):
+            break_glass = "ssh"
+            rep.passed("break-glass access: SSH from here works on all %s control-plane nodes, recovery kubeconfig "
+                       "present on each" % ssh.get("total"))
+        else:
+            break_glass = "failed"
+            first = (ssh.get("failed") or [{}])[0]
+            rep.set_status("4", "BLOCK", "no break-glass access: SSH from here passed on %s of %s control-plane "
+                           "nodes (%s: %s). If the API stops answering, Step 4 can only be undone on a node. Fix "
+                           "it and check with just ssh-verify, or with console access to every control-plane node "
+                           "set tls_break_glass_access=console." % (
+                               ssh.get("passed", 0), ssh.get("total", len(cps)), first.get("name") or "no node",
+                               str(first.get("text") or "no answer")[:300]), code="break_glass")
         if local_backup:
             rep.passed("verified etcd backup from the last 24h: %s" % local_backup)
         elif node_facts and node_facts.get("backup"):
@@ -741,10 +774,11 @@ def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, no
         rep.info("not run yet")
 
     return _result(rep, params, patch_kc, step_pools, cluster, node, reboot_pools, requests, dry_runs,
-                   probe_host=probe_host)
+                   probe_host=probe_host, break_glass=break_glass)
 
 
-def _result(rep, params, patch_kc, step_pools, cluster, node, reboot_pools, requests, dry_runs, probe_host=None):
+def _result(rep, params, patch_kc, step_pools, cluster, node, reboot_pools, requests, dry_runs, probe_host=None,
+            break_glass="unchecked"):
     if rep.failed:
         for s in STEPS:
             rep.set_status(s, "BLOCK", "the preflight has FAIL items", show=False)
@@ -766,6 +800,7 @@ def _result(rep, params, patch_kc, step_pools, cluster, node, reboot_pools, requ
         "cluster": cluster,
         "node": node,
         "probe_host": probe_host,
+        "break_glass": break_glass,
         "dry_runs": requests,
         "lines": lines,
     }
@@ -773,10 +808,14 @@ def _result(rep, params, patch_kc, step_pools, cluster, node, reboot_pools, requ
 
 def preflight_requests(raw, params):
     """What the role must ask the cluster before the final preflight():
-    the control-plane node and image for the node check, and the dry runs."""
+    the control-plane node and image for the node check, the dry runs, and
+    whether Step 4 is still open (ssh: its break-glass access needs a check)."""
     first = preflight(raw, params)
+    cluster = first["cluster"]
+    ssh = bool(cluster.get("control_plane_nodes")) and cluster.get("topology") != "External" and \
+        first["steps"]["4"]["status"] not in ("DONE", "SKIP")
     return {"node": first["node"], "image": etcd_backup.tools_image(_one(raw, "tools")),
-            "dry_runs": first["dry_runs"], "cluster": first["cluster"]}
+            "dry_runs": first["dry_runs"], "cluster": cluster, "ssh": ssh}
 
 
 def dry_run_answers(apply_results, patch_results):
@@ -842,6 +881,12 @@ def gate(step, pf, accept_risks=False, take_ownership=False, patch_existing=""):
     if status in ("DONE", "SKIP"):
         out["action"] = "nothing"
         lines.append("Step %s is %s. Nothing to do." % (step, status))
+        return out
+    if step == "4" and pf.get("break_glass") not in ("ssh", "console"):
+        lines.append("Step 4 will not run without break-glass access: a way to a control-plane node when the API "
+                     "does not answer.")
+        lines.extend(["  BLOCK: %s" % r["text"] for r in blocks if r["code"] == "break_glass"] or
+                     ["  BLOCK: SSH from here to the control-plane nodes was not checked."])
         return out
     if status in ("READY", "RISK"):
         if patch_existing:

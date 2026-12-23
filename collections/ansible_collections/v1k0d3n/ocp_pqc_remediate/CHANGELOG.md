@@ -25,6 +25,9 @@ ocp-pqc-upgrades.
 - `ssh_check` role and `ssh_verify.yml` (`just ssh-verify`): checks SSH as
   `core` to every control-plane node and the recovery kubeconfig on it, the
   access a break-glass restore needs. `ssh_check_key` picks the key file.
+- The preflight runs that SSH check for Step 4 and blocks the step when it
+  fails. `tls_accept_risks` does not override it. With console access to
+  the nodes instead: `tls_break_glass_access=console`.
 - `tls_rollout` module: one read-only check of a rollout, for the waits. An
   unreachable API counts as "still running", not as a failure.
 - `tls_patch_existing` and `tls_take_ownership` now work: add the profile
