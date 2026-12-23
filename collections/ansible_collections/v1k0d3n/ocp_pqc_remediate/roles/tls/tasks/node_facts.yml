@@ -1,0 +1,45 @@
+---
+# One temporary privileged pod on one control-plane node (as oc debug node)
+# reads three facts. The namespace is always deleted. A failure here is
+# reported as a RISK on Step 4, never as a pass.
+- name: Check the node, then always remove the helper namespace
+  vars:
+    tls_node_namespace: "ocp-pqc-tls-preflight-{{ tls_run | lower }}"
+  block:
+    - name: Start the helper pod
+      ansible.builtin.include_role:
+        name: v1k0d3n.ocp_pqc_remediate.node_pod
+        tasks_from: start
+      vars:
+        node_pod_namespace: "{{ tls_node_namespace }}"
+        node_pod_node: "{{ tls_requests.node }}"
+        node_pod_image: "{{ tls_requests.image }}"
+        node_pod_timeout: "{{ tls_pod_timeout }}"
+
+    - name: Check break-glass access and recent etcd backups on {{ tls_requests.node }}
+      kubernetes.core.k8s_exec:
+        namespace: "{{ tls_node_namespace }}"
+        pod: node-helper
+        command: "chroot /host sh -c '{{ tls_node_facts_script }}'"
+      register: tls_node_exec
+      changed_when: false
+      failed_when: tls_node_exec.rc != 0
+
+    - name: Record what the node answered
+      ansible.builtin.set_fact:
+        tls_node_facts: "{{ tls_node_exec.stdout | v1k0d3n.ocp_pqc_remediate.tls_node_facts }}"
+
+  rescue:
+    - name: Record that the node could not be checked
+      ansible.builtin.set_fact:
+        tls_node_facts:
+          error: "{{ ansible_failed_result.msg | default('the node check failed') }}"
+
+  always:
+    - name: Remove the helper namespace
+      ansible.builtin.include_role:
+        name: v1k0d3n.ocp_pqc_remediate.node_pod
+        tasks_from: stop
+      vars:
+        node_pod_namespace: "{{ tls_node_namespace }}"
+        node_pod_timeout: "{{ tls_pod_timeout }}"

@@ -1,0 +1,6 @@
+---
+- name: Say how to use this role
+  ansible.builtin.fail:
+    msg: >-
+      Include this role with tasks_from: start, do the work in a block, and
+      include it with tasks_from: stop in that block's always section.

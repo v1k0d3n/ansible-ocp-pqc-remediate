@@ -22,3 +22,35 @@ access_check_requirements:
     - {verb: get, group: "", resource: pods, why: Wait for the helper pod}
     - {verb: create, group: "", resource: pods, subresource: exec, why: Run cluster-backup.sh and copy the files}
     - {verb: use, group: security.openshift.io, resource: securitycontextconstraints, name: privileged, why: Privileged pod with the host filesystem, as oc debug node}
+  # The TLS 1.3 steps: what the preflight reads, and what the steps change.
+  tls:
+    - {verb: get, group: config.openshift.io, resource: clusterversions, why: Cluster ID and version}
+    - {verb: get, group: config.openshift.io, resource: infrastructures, why: Platform and control-plane topology}
+    - {verb: list, group: "", resource: nodes, why: Node health}
+    - {verb: get, group: "", resource: namespaces, why: Detect managed OpenShift}
+    - {verb: list, group: config.openshift.io, resource: clusteroperators, why: Cluster health}
+    - {verb: list, group: machineconfiguration.openshift.io, resource: machineconfigpools, why: Pool health and what each pool is built from}
+    - {verb: get, group: machineconfiguration.openshift.io, resource: machineconfigs, why: Which KubeletConfig owns what, and which node files follow the TLS profile}
+    - {verb: list, group: machineconfiguration.openshift.io, resource: kubeletconfigs, why: Existing kubelet settings}
+    - {verb: list, group: operator.openshift.io, resource: ingresscontrollers, namespace: openshift-ingress-operator, why: Current ingress TLS profile}
+    - {verb: get, group: apps, resource: deployments, namespace: openshift-ingress, why: Router replicas}
+    - {verb: list, group: route.openshift.io, resource: routes, why: A route to test after the change}
+    - {verb: list, group: policy, resource: poddisruptionbudgets, why: Budgets that would stall a drain}
+    - {verb: get, group: config.openshift.io, resource: apiservers, why: Current control-plane TLS profile}
+    - {verb: get, group: operator.openshift.io, resource: kubeapiservers, why: Control-plane rollout state}
+    - {verb: get, group: operator.openshift.io, resource: etcds, why: Control-plane rollout state}
+    - {verb: get, group: operator.openshift.io, resource: kubecontrollermanagers, why: Control-plane rollout state}
+    - {verb: get, group: operator.openshift.io, resource: kubeschedulers, why: Control-plane rollout state}
+    - {verb: get, group: config.openshift.io, resource: oauths, why: Identity providers}
+    - {verb: get, group: image.openshift.io, resource: imagestreams, namespace: openshift, name: tools, why: The image oc debug node uses}
+    - {verb: patch, group: operator.openshift.io, resource: ingresscontrollers, namespace: openshift-ingress-operator, why: Step 1}
+    - {verb: create, group: machineconfiguration.openshift.io, resource: kubeletconfigs, why: Steps 2 and 3}
+    - {verb: patch, group: machineconfiguration.openshift.io, resource: kubeletconfigs, why: Steps 2 and 3}
+    - {verb: delete, group: machineconfiguration.openshift.io, resource: kubeletconfigs, why: Rollback of steps 2 and 3}
+    - {verb: patch, group: config.openshift.io, resource: apiservers, why: Step 4}
+    - {verb: create, group: "", resource: namespaces, why: Temporary namespace for the helper pod}
+    - {verb: delete, group: "", resource: namespaces, why: Remove the temporary namespace}
+    - {verb: create, group: "", resource: pods, why: Helper pod on a control-plane node}
+    - {verb: get, group: "", resource: pods, why: Wait for the helper pod}
+    - {verb: create, group: "", resource: pods, subresource: exec, why: Read node facts and test TLS handshakes}
+    - {verb: use, group: security.openshift.io, resource: securitycontextconstraints, name: privileged, why: Privileged pod with the host filesystem, as oc debug node}

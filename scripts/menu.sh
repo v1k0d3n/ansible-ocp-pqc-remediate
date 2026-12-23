@@ -24,8 +24,10 @@ ITEMS='#Start here
 5|etcd-backup|Take a backup and copy it off the node (asks first)
 6|backups|List local backups
 7|verify-backup|Check the newest backup against its checksums
+#TLS 1.3
+8|tls-preflight|Check whether each TLS 1.3 step can run (changes nothing)
 #Develop
-8|check|Run the fast CI checks (tests, lint, public-safety)'
+9|check|Run the fast CI checks (tests, lint, public-safety)'
 
 while true; do
   echo

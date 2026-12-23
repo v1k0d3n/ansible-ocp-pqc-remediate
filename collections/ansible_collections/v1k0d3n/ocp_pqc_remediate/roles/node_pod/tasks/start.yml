@@ -1,0 +1,63 @@
+---
+# What `oc debug node` does: a temporary namespace with one privileged pod
+# that mounts the node's filesystem at /host. Always pair with stop.yml in
+# an always: section.
+- name: Check the helper pod settings
+  ansible.builtin.assert:
+    that:
+      - node_pod_namespace | length > 0
+      - node_pod_node | length > 0
+      - node_pod_image | length > 0
+    fail_msg: node_pod_namespace, node_pod_node and node_pod_image are required
+    quiet: true
+
+- name: Create the temporary namespace (privileged, as oc debug node)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ node_pod_namespace }}"
+        labels:
+          app.kubernetes.io/managed-by: ocp-pqc-remediate
+          pod-security.kubernetes.io/enforce: privileged
+          pod-security.kubernetes.io/audit: privileged
+          pod-security.kubernetes.io/warn: privileged
+          security.openshift.io/scc.podSecurityLabelSync: "false"
+        annotations:
+          # An empty node selector, so a cluster default cannot keep the
+          # pod off the node.
+          openshift.io/node-selector: ""
+
+- name: Start the helper pod on {{ node_pod_node }}
+  kubernetes.core.k8s:
+    state: present
+    wait: true
+    wait_condition: {type: Ready, status: "True"}
+    wait_timeout: "{{ node_pod_timeout }}"
+    definition:
+      apiVersion: v1
+      kind: Pod
+      metadata:
+        name: "{{ node_pod_name }}"
+        namespace: "{{ node_pod_namespace }}"
+        labels:
+          app.kubernetes.io/managed-by: ocp-pqc-remediate
+      spec:
+        nodeName: "{{ node_pod_node }}"
+        hostPID: true
+        hostNetwork: true
+        hostIPC: true
+        restartPolicy: Never
+        # Removes itself after an hour even if the play is interrupted
+        # before the namespace is deleted.
+        activeDeadlineSeconds: 3600
+        tolerations: [{operator: Exists}]
+        containers:
+          - name: node
+            image: "{{ node_pod_image }}"
+            command: [sleep, "3600"]
+            securityContext: {privileged: true, runAsUser: 0}
+            volumeMounts: [{name: host, mountPath: /host}]
+        volumes: [{name: host, hostPath: {path: /, type: Directory}}]

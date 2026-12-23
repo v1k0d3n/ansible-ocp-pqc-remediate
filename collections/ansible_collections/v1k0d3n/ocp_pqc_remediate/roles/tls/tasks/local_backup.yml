@@ -1,0 +1,33 @@
+---
+# A verified copy made by the etcd_backup role: backups/<run>/backup.json
+# next to the files it lists.
+- name: Check for the local backup folder
+  ansible.builtin.stat:
+    path: "{{ tls_etcd_backup_dir }}"
+  register: tls_backup_dir
+
+- name: Read the local backups
+  when: tls_backup_dir.stat.isdir | default(false)
+  block:
+    - name: Find the local backup files
+      ansible.builtin.find:
+        paths: "{{ tls_etcd_backup_dir }}"
+        patterns: "backup.json,snapshot_*.db,static_kuberesources_*.tar.gz"
+        recurse: true
+        depth: 2
+      register: tls_backup_files
+
+    - name: Read each backup.json
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: "{{ tls_backup_files.files | map(attribute='path') | select('match', '.*/backup\\.json$') | list }}"
+      register: tls_backup_metas
+
+    - name: Pick a verified backup of this cluster from the last 24 hours
+      ansible.builtin.set_fact:
+        tls_local_backup: "{{ tls_backup_metas.results
+          | v1k0d3n.ocp_pqc_remediate.tls_recent_backup(tls_backup_paths, tls_requests.cluster.id, tls_now)
+          | default('', true) }}"
+      vars:
+        tls_backup_paths: "{{ tls_backup_files.files | map(attribute='path') | list }}"
+        tls_now: "{{ now().timestamp() | int }}"

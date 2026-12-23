@@ -1,56 +1,16 @@
 ---
 - name: Back up, then always remove the helper namespace
   block:
-    - name: Create the temporary namespace (privileged, as oc debug node)
-      kubernetes.core.k8s:
-        state: present
-        definition:
-          apiVersion: v1
-          kind: Namespace
-          metadata:
-            name: "{{ etcd_backup_namespace }}"
-            labels:
-              app.kubernetes.io/managed-by: ocp-pqc-remediate
-              pod-security.kubernetes.io/enforce: privileged
-              pod-security.kubernetes.io/audit: privileged
-              pod-security.kubernetes.io/warn: privileged
-              security.openshift.io/scc.podSecurityLabelSync: "false"
-            annotations:
-              # An empty node selector, so a cluster default cannot keep the
-              # pod off the control plane.
-              openshift.io/node-selector: ""
-
     - name: Start the helper pod on {{ etcd_backup_plan.node }}
-      kubernetes.core.k8s:
-        state: present
-        wait: true
-        wait_condition: {type: Ready, status: "True"}
-        wait_timeout: "{{ etcd_backup_pod_timeout }}"
-        definition:
-          apiVersion: v1
-          kind: Pod
-          metadata:
-            name: etcd-backup
-            namespace: "{{ etcd_backup_namespace }}"
-            labels:
-              app.kubernetes.io/managed-by: ocp-pqc-remediate
-          spec:
-            nodeName: "{{ etcd_backup_plan.node }}"
-            hostPID: true
-            hostNetwork: true
-            hostIPC: true
-            restartPolicy: Never
-            # Removes itself after an hour even if this play is interrupted
-            # before the namespace is deleted.
-            activeDeadlineSeconds: 3600
-            tolerations: [{operator: Exists}]
-            containers:
-              - name: backup
-                image: "{{ etcd_backup_plan.image }}"
-                command: [sleep, "3600"]
-                securityContext: {privileged: true, runAsUser: 0}
-                volumeMounts: [{name: host, mountPath: /host}]
-            volumes: [{name: host, hostPath: {path: /, type: Directory}}]
+      ansible.builtin.include_role:
+        name: v1k0d3n.ocp_pqc_remediate.node_pod
+        tasks_from: start
+      vars:
+        node_pod_namespace: "{{ etcd_backup_namespace }}"
+        node_pod_node: "{{ etcd_backup_plan.node }}"
+        node_pod_image: "{{ etcd_backup_plan.image }}"
+        node_pod_name: etcd-backup
+        node_pod_timeout: "{{ etcd_backup_pod_timeout }}"
 
     - name: Check the node (script present, free space)
       kubernetes.core.k8s_exec:
@@ -184,13 +144,12 @@
 
   always:
     - name: Delete the temporary namespace
-      kubernetes.core.k8s:
-        state: absent
-        api_version: v1
-        kind: Namespace
-        name: "{{ etcd_backup_namespace }}"
-        wait: true
-        wait_timeout: "{{ etcd_backup_pod_timeout }}"
+      ansible.builtin.include_role:
+        name: v1k0d3n.ocp_pqc_remediate.node_pod
+        tasks_from: stop
+      vars:
+        node_pod_namespace: "{{ etcd_backup_namespace }}"
+        node_pod_timeout: "{{ etcd_backup_pod_timeout }}"
 
 - name: Show the result
   ansible.builtin.debug:
