@@ -28,6 +28,14 @@ ocp-pqc-upgrades.
 - The preflight runs that SSH check for Step 4 and blocks the step when it
   fails. `tls_accept_risks` does not override it. With console access to
   the nodes instead: `tls_break_glass_access=console`.
+- The preflight checks image pulls before a step that drains nodes (2, 3
+  and 4): one control-plane node asks the registry for the release image,
+  and pending pods that cannot pull are listed. A node that cannot reach
+  the registry is a `BLOCK`; pods that cannot pull are a `RISK`. Found on a
+  live cluster: its nodes could not resolve the registry, the drained pods
+  never started elsewhere, and the drain of the next node stalled. Skip the
+  node test with `tls_image_pull_check=false`. The `tls` access profile now
+  also needs to list pods.
 - `tls_rollout` module: one read-only check of a rollout, for the waits. An
   unreachable API counts as "still running", not as a failure.
 - `tls_patch_existing` and `tls_take_ownership` now work: add the profile

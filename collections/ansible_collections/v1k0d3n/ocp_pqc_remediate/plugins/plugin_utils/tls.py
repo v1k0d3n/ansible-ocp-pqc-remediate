@@ -36,6 +36,10 @@ STEP_NAMES = {"1": "ingress", "2": "kubelet-worker", "3": "kubelet-master", "4":
 # checked from here, console is your statement and is not checked.
 BREAK_GLASS_ACCESS = ("ssh", "console")
 NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
+# An image reference that is safe to pass to a shell on the node.
+IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,499}$")
+# Why a container is waiting when its image cannot be pulled.
+PULL_FAILURES = ("ImagePullBackOff", "ErrImagePull")
 POOL_LABEL = "pools.operator.machineconfiguration.openshift.io/%s"
 INGRESS_NAMESPACE = "openshift-ingress-operator"
 ROUTER_NAMESPACE = "openshift-ingress"
@@ -246,14 +250,48 @@ def pdbs_blocking_drain(pdbs):
     return sorted(out)
 
 
+def pods_failing_pulls(pods):
+    """Pods with a container that cannot pull its image now, as
+    namespace/name."""
+    out = []
+    for pod in pods or []:
+        status = pod.get("status") or {}
+        waiting = [_get(c, "state", "waiting", "reason")
+                   for c in (status.get("initContainerStatuses") or []) + (status.get("containerStatuses") or [])]
+        if any(w in PULL_FAILURES for w in waiting):
+            out.append("%s/%s" % (_get(pod, "metadata", "namespace"), _name(pod)))
+    return sorted(out)
+
+
+def release_image(clusterversion):
+    """The release image of the running version, or "" when it is missing
+    or not safe to hand to a shell."""
+    image = _get(clusterversion, "status", "desired", "image")
+    return image if isinstance(image, str) and IMAGE_RE.match(image) else ""
+
+
+def pull_error(text):
+    """The reason in a skopeo error line, without its log prefix."""
+    text = " ".join(str(text or "").replace('\\"', '"').split())
+    found = re.search(r'msg="(.*)', text)
+    if found:
+        text = found.group(1).rstrip('"')
+    text = re.sub(r'^Error parsing image name "[^"]*": ', "", text)
+    return text[:300] or "no error text"
+
+
 def parse_node_facts(stdout):
-    """{recovery, backup, openssl} from the node check's KEY=value lines.
-    Raises ReadError unless both yes/no answers are present."""
+    """{recovery, backup, openssl, pull, pull_error} from the node check's
+    KEY=value lines. pull: True (the node reached the registry of the
+    release image), False, or None (not tested). Raises ReadError unless
+    both yes/no answers are present."""
     values = dict(line.split("=", 1) for line in (stdout or "").splitlines() if "=" in line)
     if values.get("RECOVERY") not in ("yes", "no") or values.get("BACKUP") not in ("yes", "no"):
         raise ReadError("the node check returned no answer")
     return {"recovery": values["RECOVERY"] == "yes", "backup": values["BACKUP"] == "yes",
-            "openssl": values.get("OPENSSL", "").strip()}
+            "openssl": values.get("OPENSSL", "").strip(),
+            "pull": {"yes": True, "no": False}.get(values.get("PULL", "").strip()),
+            "pull_error": pull_error(values.get("PULLERR")) if values.get("PULL", "").strip() == "no" else ""}
 
 
 def recent_local_backup(backups, cluster_id, now, max_age=DAY):
@@ -735,6 +773,46 @@ def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, no
         if node_facts and not node_facts.get("error"):
             rep.info("node OpenSSL %s (3.5+ can test ML-KEM)" % (node_facts.get("openssl") or "unknown"))
 
+    # ------------------------------------------------------------ image pulls
+    # A drain moves pods to other nodes. A pod whose image is not on its new
+    # node must pull it. When it cannot, it never starts, and its
+    # PodDisruptionBudget then stalls the drain of the next node.
+    if not hosted and topo != "SingleReplica":
+        draining = [s for s in ("2", "3", "4") if rep.status(s) not in ("DONE", "SKIP") and (s != "4" or reboot_pools)]
+        rep.section("Image pulls (steps that drain nodes)")
+        steps_text = "Step%s %s" % ("s" if len(draining) > 1 else "", ", ".join(draining))
+        if not draining:
+            rep.info("no open step drains a node")
+        else:
+            stuck = pods_failing_pulls(raw.get("pods_pending"))
+            if stuck:
+                reason = ("%d pod%s cannot pull an image now: %s%s. A drain moves pods to other nodes, where they "
+                          "may have to pull their image. A pod that cannot start can stall the drain. Fix the "
+                          "pulls first, or accept." % (
+                              len(stuck), "" if len(stuck) == 1 else "s", ", ".join(stuck[:5]),
+                              " (and %d more)" % (len(stuck) - 5) if len(stuck) > 5 else ""))
+                for s in draining:
+                    rep.set_status(s, "RISK", reason, show=False)
+                rep.line("RISK", "%s: %s" % (steps_text, reason))
+            else:
+                rep.passed("no pending pod is failing to pull its image")
+            if not params.get("image_pull_check", True):
+                rep.warn("pull test from a node: skipped (tls_image_pull_check=false)")
+            elif not node_checks or node is None or not node_facts or node_facts.get("error") \
+                    or node_facts.get("pull") is None:
+                rep.warn("pull test from a node: did not run. Whether a node can reach the image registry is not "
+                         "known.")
+            elif node_facts["pull"]:
+                rep.passed("%s reached the registry of the release image" % node)
+            else:
+                reason = ("%s could not reach the registry of the release image (%s). A drain moves pods to other "
+                          "nodes; a pod that cannot pull its image there does not start, and can stall the drain. "
+                          "Fix image pulls on the nodes first. If the nodes are not meant to reach that registry, "
+                          "set tls_image_pull_check=false." % (node, node_facts.get("pull_error") or "no error text"))
+                for s in draining:
+                    rep.set_status(s, "BLOCK", reason, code="image_pull", show=False)
+                rep.line("BLOCK", "%s: %s" % (steps_text, reason))
+
     # ------------------------------------------------- ownership and dry run
     rep.section("Field ownership and server-side dry run")
     for s, obj, label in (("1", ic, "IngressController %s" % ic_name), ("4", apiserver, "APIServer cluster")):
@@ -808,14 +886,17 @@ def _result(rep, params, patch_kc, step_pools, cluster, node, reboot_pools, requ
 
 def preflight_requests(raw, params):
     """What the role must ask the cluster before the final preflight():
-    the control-plane node and image for the node check, the dry runs, and
-    whether Step 4 is still open (ssh: its break-glass access needs a check)."""
+    the control-plane node and image for the node check, the dry runs,
+    whether Step 4 is still open (ssh: its break-glass access needs a check),
+    and the release image for the pull test ("" when it is not run)."""
     first = preflight(raw, params)
     cluster = first["cluster"]
     ssh = bool(cluster.get("control_plane_nodes")) and cluster.get("topology") != "External" and \
         first["steps"]["4"]["status"] not in ("DONE", "SKIP")
+    pull = cluster.get("topology") not in ("External", "SingleReplica") and params.get("image_pull_check", True)
     return {"node": first["node"], "image": etcd_backup.tools_image(_one(raw, "tools")),
-            "dry_runs": first["dry_runs"], "cluster": cluster, "ssh": ssh}
+            "dry_runs": first["dry_runs"], "cluster": cluster, "ssh": ssh,
+            "release_image": release_image(_one(raw, "clusterversion")) if pull else ""}
 
 
 def dry_run_answers(apply_results, patch_results):

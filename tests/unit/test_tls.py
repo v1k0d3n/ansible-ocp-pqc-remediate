@@ -4,11 +4,12 @@ import copy
 
 import pytest
 from conftest import (CLUSTER_ID, PARAMS, apiserver, co, infrastructure, ingresscontroller, kubeletconfig, mc_fact,
-                      mc_file, node, pdb, pool, rendered_mc, route, static_operator, tls_raw)
+                      mc_file, node, pdb, pod, pool, rendered_mc, route, static_operator, tls_raw)
 
 from ansible_collections.v1k0d3n.ocp_pqc_remediate.plugins.plugin_utils import tls
 
-GOOD_NODE = {"recovery": True, "backup": True, "openssl": "3.5.8"}
+GOOD_NODE = {"recovery": True, "backup": True, "openssl": "3.5.8", "pull": True, "pull_error": ""}
+NO_PULL = dict(GOOD_NODE, pull=False, pull_error="lookup quay.example.com: i/o timeout")
 GOOD_SSH = {"ok": True, "passed": 3, "total": 3, "failed": [], "lines": []}
 BAD_SSH = {"ok": False, "passed": 1, "total": 3, "lines": [],
            "failed": [{"name": "cp-b", "text": "the node did not accept your SSH key"},
@@ -226,7 +227,17 @@ def test_pdbs_blocking_drain_excludes_kubevirt_and_empty_budgets():
 
 def test_parse_node_facts():
     assert tls.parse_node_facts("RECOVERY=yes\nBACKUP=no\nOPENSSL=3.5.8\n") == {
-        "recovery": True, "backup": False, "openssl": "3.5.8"}
+        "recovery": True, "backup": False, "openssl": "3.5.8", "pull": None, "pull_error": ""}
+    assert tls.parse_node_facts("RECOVERY=yes\nBACKUP=no\nPULL=unknown\n")["pull"] is None
+    assert tls.parse_node_facts("RECOVERY=yes\nBACKUP=no\nPULL=yes\n")["pull"] is True
+    failed = tls.parse_node_facts(
+        'RECOVERY=yes\nBACKUP=no\nPULL=no\nPULLERR=time="2026-01-01T00:00:00Z" level=fatal msg="Error parsing image '
+        'name \\"docker://quay.example.com/release@sha256:1\\": pinging container registry quay.example.com: Get '
+        '\\"https://quay.example.com/v2/\\": dial tcp: lookup quay.example.com: i/o timeout"\n')
+    assert failed["pull"] is False
+    assert failed["pull_error"] == ('pinging container registry quay.example.com: Get "https://quay.example.com/v2/": '
+                                    'dial tcp: lookup quay.example.com: i/o timeout')
+    assert tls.parse_node_facts("RECOVERY=yes\nBACKUP=no\nPULL=no\n")["pull_error"] == "no error text"
     for bad in ("", "RECOVERY=yes\n", "RECOVERY=maybe\nBACKUP=no\n"):
         with pytest.raises(tls.ReadError):
             tls.parse_node_facts(bad)
@@ -651,3 +662,110 @@ def test_requests_ask_for_the_ssh_check_only_while_step4_is_open():
     assert tls.preflight_requests(all_done(), PARAMS)["ssh"] is False
     hosted = tls_raw(infrastructure=[infrastructure(topology="External")], nodes=[node("w1", ("worker",))])
     assert tls.preflight_requests(hosted, PARAMS)["ssh"] is False
+
+
+# --------------------------------------------------------------- image pulls
+def reboots():
+    """A cluster where Step 4 also drains: a node file follows the profile."""
+    raw = tls_raw()
+    files = [["/etc/kubernetes/kubelet.conf", "TLS12"]]
+    raw["machineconfigs"].update({"rendered-master-0a1b2c": mc_fact(files=files),
+                                  "rendered-worker-0a1b2c": mc_fact(files=files)})
+    return raw
+
+
+def test_pods_failing_pulls_reads_containers_and_init_containers():
+    pods = [pod("b", "init", init_waiting="ImagePullBackOff"), pod("a", "main", waiting="ErrImagePull"),
+            pod("c", "creating", waiting="ContainerCreating"), pod("d", "running")]
+    assert tls.pods_failing_pulls(pods) == ["a/main", "b/init"]
+    assert tls.pods_failing_pulls(None) == [] and tls.pods_failing_pulls([{"metadata": {"name": "x"}}]) == []
+
+
+def test_release_image_is_never_passed_on_when_it_is_not_an_image_reference():
+    image = "quay.example.com/release@sha256:" + "1" * 64
+    assert tls.release_image({"status": {"desired": {"image": image}}}) == image
+    for bad in ("", None, 5, "quay.example.com/r; rm -rf /", 'x" $(id)', "a b", "-x", "x'y", "x`id`"):
+        assert tls.release_image({"status": {"desired": {"image": bad}}}) == ""
+    assert tls.release_image({}) == ""
+
+
+def test_pull_test_is_requested_only_where_a_drain_moves_pods():
+    assert tls.preflight_requests(tls_raw(), PARAMS)["release_image"].startswith("quay.example.com/release@sha256:")
+    assert tls.preflight_requests(tls_raw(), dict(PARAMS, image_pull_check=False))["release_image"] == ""
+    sno = tls_raw(infrastructure=[infrastructure("None", "SingleReplica")],
+                  nodes=[node("sno", ("master", "control-plane", "worker"))],
+                  pools=[pool("master", machines=1), pool("worker", machines=0)])
+    assert tls.preflight_requests(sno, PARAMS)["release_image"] == ""
+
+
+def test_a_node_that_reaches_the_registry_passes():
+    r = run(reboots())
+    assert "PASS   cp-1 reached the registry of the release image" in text(r)
+    assert "PASS   no pending pod is failing to pull its image" in text(r)
+    assert status(r) == ["READY", "READY", "READY", "RISK"]
+
+
+def test_a_node_that_cannot_reach_the_registry_blocks_every_draining_step():
+    r = run(reboots(), node_facts=NO_PULL)
+    assert status(r) == ["READY", "BLOCK", "BLOCK", "BLOCK"]
+    for s in ("2", "3", "4"):
+        block = [x for x in r["steps"][s]["reasons"] if x["level"] == "BLOCK"]
+        assert [x["code"] for x in block] == ["image_pull"]
+        assert "lookup quay.example.com: i/o timeout" in block[0]["text"] and "tls_image_pull_check=false" in block[0]["text"]
+    assert "BLOCK  Steps 2, 3, 4: cp-1 could not reach the registry" in text(r)
+    assert not r["fail"]
+
+
+def test_step4_without_a_reboot_is_not_blocked_by_a_failed_pull_test():
+    r = run(node_facts=NO_PULL)
+    assert r["reboot_pools"] == [] and status(r) == ["READY", "BLOCK", "BLOCK", "RISK"]
+    assert "image" not in reasons(r, "4")
+    assert "BLOCK  Steps 2, 3: cp-1 could not reach" in text(r)
+
+
+def test_a_failed_pull_test_is_not_overridden_by_accepting_risks():
+    pf = run(reboots(), node_facts=NO_PULL)
+    for s in ("2", "3", "4"):
+        g = tls.gate(s, pf, accept_risks=True)
+        assert g["action"] == "refuse" and "could not reach the registry" in "\n".join(g["lines"])
+    assert tls.gate("1", pf)["action"] == "apply"
+
+
+def test_pull_test_switched_off_warns_and_blocks_nothing():
+    r = run(reboots(), params=dict(PARAMS, image_pull_check=False), node_facts=NO_PULL)
+    assert status(r) == ["READY", "READY", "READY", "RISK"]
+    assert "WARN   pull test from a node: skipped (tls_image_pull_check=false)" in text(r)
+
+
+@pytest.mark.parametrize("facts,node_checks", [(None, True), ({"error": "pod did not start"}, True),
+                                               (dict(GOOD_NODE, pull=None), True), (GOOD_NODE, False)])
+def test_pull_test_that_did_not_run_is_said_and_never_a_pass(facts, node_checks):
+    r = run(reboots(), node_facts=facts, node_checks=node_checks)
+    assert "WARN   pull test from a node: did not run" in text(r)
+    assert "reached the registry" not in text(r)
+    assert status(r)[1:3] == ["READY", "READY"]
+
+
+def test_pods_that_cannot_pull_now_are_a_risk_on_every_draining_step():
+    raw = reboots()
+    raw["pods_pending"] = [pod("app", "web-%d" % i, waiting="ImagePullBackOff") for i in range(7)]
+    r = run(raw)
+    assert status(r) == ["READY", "RISK", "RISK", "RISK"]
+    assert "7 pods cannot pull an image now: app/web-0, app/web-1, app/web-2, app/web-3, app/web-4 (and 2 more)" \
+        in reasons(r, "2", "RISK")
+    assert tls.gate("2", r)["action"] == "refuse" and tls.gate("2", r, accept_risks=True)["action"] == "apply"
+    raw["pods_pending"] = [pod("app", "web", waiting="ImagePullBackOff")]
+    assert "1 pod cannot pull an image now: app/web." in reasons(run(raw), "3", "RISK")
+
+
+def test_finished_steps_and_single_node_get_no_image_pull_verdict():
+    raw = all_done()
+    raw["pods_pending"] = [pod("app", "web", waiting="ImagePullBackOff")]
+    r = run(raw, node_facts=NO_PULL)
+    assert status(r) == ["DONE"] * 4 and "no open step drains a node" in text(r)
+    sno = tls_raw(infrastructure=[infrastructure("None", "SingleReplica")],
+                  nodes=[node("sno", ("master", "control-plane", "worker"))],
+                  pools=[pool("master", machines=1), pool("worker", machines=0)],
+                  pods_pending=[pod("app", "web", waiting="ImagePullBackOff")])
+    r = run(sno, node_facts=NO_PULL)
+    assert "Image pulls" not in text(r) and status(r) == ["READY", "SKIP", "READY", "RISK"]

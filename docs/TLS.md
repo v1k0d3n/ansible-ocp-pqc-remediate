@@ -73,12 +73,15 @@ just tls-preflight
 ```
 
 It changes nothing. Every call is a get, a list or a server-side dry run.
-One temporary pod reads three facts from a control-plane node and is
+One temporary pod reads four facts from a control-plane node and is
 removed (`-e tls_node_checks=false` creates nothing at all).
 
 It also logs in to every control-plane node over SSH. That is the way back
 if Step 4 leaves the API unreachable. Step 4 is `BLOCK` until it works on
 every node. See [SSH access](#ssh-access-to-the-control-plane-nodes).
+
+Steps 2, 3 and 4 drain nodes, so it also checks that images can be pulled.
+See [Image pulls](#image-pulls).
 
 Each line starts with its level:
 
@@ -310,12 +313,55 @@ Pass with `-e name=value`.
 | `tls_backup` | newest applied | Rollback: the backup folder to restore |
 | `tls_backup_dir` | `tls-backups/` | Where applies save their state |
 | `tls_node_checks` | `true` | Preflight: start the temporary pod for the node checks |
+| `tls_image_pull_check` | `true` | Preflight: ask the image registry for the release image from one node. A failure blocks steps 2, 3 and 4 |
 | `tls_ignore_operators` | none | ClusterOperators whose state is not held against the cluster |
 | `tls_etcd_backup_dir` | `backups/` | Where the preflight looks for local etcd backups |
 | `ssh_check_user`, `ssh_check_key`, `ssh_check_address_type`, `ssh_check_timeout` | `core`, none, `InternalIP`, `10` | The SSH check: login, key file, node address, seconds per node |
 | `tls_wait_ingress_minutes` | `30` | Time limit for the router rollout |
 | `tls_wait_pool_minutes` | 60 + 20 per machine | Time limit for a pool rollout |
 | `tls_wait_control_plane_minutes` | 90 + 20 per machine | Time limit for each control-plane wait |
+
+## Image pulls
+
+Steps 2, 3 and 4 drain nodes. A drained pod starts on another node and
+pulls its image there, unless that node already holds it. If the pull
+fails, the pod never starts. Its PodDisruptionBudget then refuses to evict
+the last running copy, and the drain of the next node stalls.
+
+On a cluster with more than one node, the preflight checks this before any
+of those steps:
+
+| Line | Means |
+|---|---|
+| `BLOCK` `<node> could not reach the registry of the release image` | One control-plane node asked the registry for the release image, with the node's own pull secret, mirrors and proxy settings, and got no answer. Steps 2, 3 and 4 will not run. `tls_accept_risks` does not change that |
+| `RISK` `N pods cannot pull an image now` | Pending pods in `ImagePullBackOff` or `ErrImagePull`. One workload with a wrong image name is harmless. Many pods in many namespaces point at the registry, DNS or the pull secret |
+
+The test downloads no image. It runs on one node, so it does not prove
+that every node can pull.
+
+Find the cause, fix it, and run the preflight again:
+
+```sh
+oc get pods -A | grep -E 'ImagePullBackOff|ErrImagePull'
+oc describe pod -n <namespace> <pod>
+```
+
+If the nodes are not meant to reach the registry of the release image,
+skip the test. It is then listed as `WARN`:
+
+```sh
+just tls-preflight -e tls_image_pull_check=false
+```
+
+A step that already stopped with `MachineConfigPool <pool> is Degraded`
+may be waiting on such a drain. This shows what the drain waits for:
+
+```sh
+oc logs -n openshift-machine-config-operator deploy/machine-config-controller \
+  -c machine-config-controller | grep -i evict | tail
+```
+
+Once the pods it names can start, the drain continues by itself.
 
 ## An operator that is always degraded
 

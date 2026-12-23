@@ -1,6 +1,6 @@
 ---
 # Checks before any change. Every API call is a get, a list or a server-side
-# dry run. With tls_node_checks, one temporary pod reads three facts from a
+# dry run. With tls_node_checks, one temporary pod reads four facts from a
 # control-plane node and is removed. While Step 4 is open, the plain
 # preflight and Step 4 also log in to every control-plane node over SSH:
 # the access a break-glass restore needs.
@@ -16,6 +16,7 @@
     kind: "{{ item.kind }}"
     name: "{{ item.name | default(omit) }}"
     namespace: "{{ item.namespace | default(omit) }}"
+    field_selectors: "{{ item.field_selectors | default(omit) }}"
   loop: "{{ tls_reads }}"
   loop_control:
     label: "{{ item.kind }}{{ '/' ~ item.name if item.name is defined else '' }}"

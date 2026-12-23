@@ -34,7 +34,9 @@ BASE = {
               node("cp-3", ("master", "control-plane")), node("w-1"), node("w-2")],
     "clusteroperators": [co("etcd"), co("kube-apiserver"), co("insights", available=False, degraded=True)],
     "clusterversion": {"spec": {"clusterID": "00000000-0000-0000-0000-000000000000"},
-                       "status": {"desired": {"version": "4.22.22"}, "conditions": [cond("Progressing", "False")]}},
+                       "status": {"desired": {"version": "4.22.22",
+                                              "image": "quay.example.com/release@sha256:" + "1" * 64},
+                                  "conditions": [cond("Progressing", "False")]}},
     "proxy": {"status": {}},
     "tools": {"status": {"tags": [{"tag": "latest", "items": [
         {"dockerImageReference": "quay.example.com/release@sha256:" + "0" * 64}]}]}},
@@ -124,6 +126,15 @@ def pdb(namespace, name, allowed, expected):
             "status": {"disruptionsAllowed": allowed, "expectedPods": expected}}
 
 
+def pod(namespace, name, waiting=None, init_waiting=None):
+    """A Pending pod. waiting / init_waiting: why its container waits."""
+    def statuses(reason):
+        return [{"name": "c", "state": {"waiting": {"reason": reason}} if reason else {"running": {}}}]
+    return {"metadata": {"namespace": namespace, "name": name},
+            "status": {"phase": "Pending", "containerStatuses": statuses(waiting),
+                       "initContainerStatuses": statuses(init_waiting)}}
+
+
 def apiserver(profile=None, managers=()):
     spec = {"tlsSecurityProfile": {"type": profile, profile.lower(): {}}} if profile else {}
     return {"metadata": {"name": "cluster", "managedFields": managed(*managers)}, "spec": spec}
@@ -153,6 +164,7 @@ TLS_BASE = {
                route("openshift-ingress-canary", "canary", "passthrough",
                      [("default", "canary.apps.example.com", True)])],
     "pdbs": [],
+    "pods_pending": [],
     "apiserver": [apiserver()],
     "kubeapiserver": [static_operator()],
     "etcd": [static_operator()],

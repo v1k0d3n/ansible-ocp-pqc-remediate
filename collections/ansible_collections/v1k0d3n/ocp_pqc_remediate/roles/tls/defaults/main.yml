@@ -61,6 +61,14 @@ tls_node_checks: true
 # reports it as a RISK.
 tls_break_glass_access: ssh
 
+# Before a step that drains nodes, ask the image registry for the release
+# image from one control-plane node (part of the node checks; no image is
+# downloaded). A node that cannot reach the registry blocks steps 2, 3 and
+# 4: a drained pod that has to pull its image on another node would not
+# start. false: skip the test, for nodes that are not meant to reach that
+# registry.
+tls_image_pull_check: true
+
 # ClusterOperators whose state is not held against the cluster, for example
 # insights on a cluster with no route to Red Hat. Each one is listed as a
 # WARN. The operators these steps depend on cannot be ignored. A list, or

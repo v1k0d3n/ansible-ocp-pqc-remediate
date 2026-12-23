@@ -490,4 +490,4 @@ def test_stable_now():
 
 
 def test_good_node_fixture_is_what_the_node_check_returns():
-    assert tls.parse_node_facts("RECOVERY=yes\nBACKUP=yes\nOPENSSL=3.5.8") == GOOD_NODE
+    assert tls.parse_node_facts("RECOVERY=yes\nBACKUP=yes\nOPENSSL=3.5.8\nPULL=yes") == GOOD_NODE

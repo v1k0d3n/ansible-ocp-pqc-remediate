@@ -20,6 +20,7 @@
       worker_pool: "{{ tls_worker_pool }}"
       control_plane_pool: "{{ tls_control_plane_pool }}"
       break_glass_access: "{{ tls_break_glass_access }}"
+      image_pull_check: "{{ tls_image_pull_check | bool }}"
       ignore_operators: "{{ tls_ignore_operators if tls_ignore_operators is not string
         else (tls_ignore_operators | split(',') | map('trim') | select | list) }}"
     tls_run: "{{ now(utc=true).strftime('%Y%m%dT%H%M%SZ') }}"
