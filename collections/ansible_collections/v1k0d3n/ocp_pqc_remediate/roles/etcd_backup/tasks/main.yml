@@ -1,0 +1,83 @@
+---
+# Read-only until the plan is shown and confirmed. Then: one temporary
+# namespace with one privileged pod on one control-plane node (what
+# `oc debug node` does), OpenShift's own cluster-backup.sh, a checksum-checked
+# copy off the node, and the namespace is always deleted.
+
+- name: Read what the plan needs (read-only)
+  kubernetes.core.k8s_info:
+    api_version: "{{ item.api_version }}"
+    kind: "{{ item.kind }}"
+    name: "{{ item.name | default(omit) }}"
+    namespace: "{{ item.namespace | default(omit) }}"
+  loop:
+    - {key: nodes, api_version: v1, kind: Node}
+    - {key: clusterversion, api_version: config.openshift.io/v1, kind: ClusterVersion, name: version}
+    - {key: clusteroperators, api_version: config.openshift.io/v1, kind: ClusterOperator}
+    - {key: proxy, api_version: config.openshift.io/v1, kind: Proxy, name: cluster}
+    - {key: tools, api_version: image.openshift.io/v1, kind: ImageStream, name: tools, namespace: openshift}
+    - {key: kubeapiserver, api_version: operator.openshift.io/v1, kind: KubeAPIServer, name: cluster}
+    - {key: openshiftapiserver, api_version: operator.openshift.io/v1, kind: OpenShiftAPIServer, name: cluster}
+    - {key: authentication, api_version: operator.openshift.io/v1, kind: Authentication, name: cluster}
+  loop_control:
+    label: "{{ item.kind }}{{ '/' ~ item.name if item.name is defined else '' }}"
+  register: etcd_backup_reads
+
+- name: Decide where and whether to back up
+  ansible.builtin.set_fact:
+    etcd_backup_plan: "{{ etcd_backup_raw | v1k0d3n.ocp_pqc_remediate.etcd_backup_plan(etcd_backup_node, etcd_backup_allow_progressing) }}"
+    etcd_backup_run: "{{ now(utc=true).strftime('%Y%m%dT%H%M%SZ') }}"
+  vars:
+    etcd_backup_res: "{{ dict(etcd_backup_reads.results | map(attribute='item.key') | zip(etcd_backup_reads.results | map(attribute='resources'))) }}"
+    etcd_backup_raw:
+      nodes: "{{ etcd_backup_res.nodes }}"
+      clusteroperators: "{{ etcd_backup_res.clusteroperators }}"
+      clusterversion: "{{ etcd_backup_res.clusterversion | first | default({}) }}"
+      proxy: "{{ etcd_backup_res.proxy | first | default({}) }}"
+      tools: "{{ etcd_backup_res.tools | first | default({}) }}"
+      operators: "{{ etcd_backup_res.kubeapiserver + etcd_backup_res.openshiftapiserver + etcd_backup_res.authentication }}"
+
+- name: Name this run
+  ansible.builtin.set_fact:
+    etcd_backup_namespace: "ocp-pqc-etcd-backup-{{ etcd_backup_run | lower }}"
+    etcd_backup_remote: "{{ etcd_backup_node_dir }}/{{ etcd_backup_run }}"
+
+- name: Show the plan
+  ansible.builtin.debug:
+    msg: "{{ [
+      'Cluster:      ' ~ (etcd_backup_plan.cluster.version | default('unknown', true)) ~ ' (' ~ (etcd_backup_plan.cluster.id | default('unknown id', true)) ~ ')',
+      'Node:         ' ~ (etcd_backup_plan.node | default('none', true)),
+      'Writes on it: ' ~ etcd_backup_remote ~ ' (cluster-backup.sh: snapshot_*.db, static_kuberesources_*.tar.gz)',
+      'Copies to:    ' ~ ((etcd_backup_local_dir ~ '/' ~ etcd_backup_run) if etcd_backup_local_dir else 'nowhere (stays on the node)'),
+      'Keeps it on the node: ' ~ (etcd_backup_keep_on_node | bool | ternary('yes', 'no, deleted after a verified copy')),
+      'Creates, then deletes: namespace ' ~ etcd_backup_namespace ~ ' with one privileged pod (as oc debug node)',
+      'Proxy settings passed: ' ~ ((etcd_backup_plan.env | list | join(', ')) or 'none')]
+      + (etcd_backup_plan.warnings | map('regex_replace', '^', 'WARNING: ') | list)
+      + (etcd_backup_plan.blockers | map('regex_replace', '^', 'BLOCKED: ') | list) }}"
+
+- name: Check the settings
+  ansible.builtin.assert:
+    that:
+      - etcd_backup_node_dir is match('^/[^/]')
+      - etcd_backup_node_dir | regex_replace('/+$', '') | length > 1
+    fail_msg: "etcd_backup_node_dir must be an absolute folder below / (got {{ etcd_backup_node_dir }})"
+    quiet: true
+
+- name: Stop when the cluster is not in a state to back up
+  ansible.builtin.fail:
+    msg: "Not taking a backup: {{ etcd_backup_plan.blockers | join('; ') }}"
+  when: etcd_backup_plan.blockers | length > 0
+
+- name: Take the backup
+  when: not etcd_backup_plan_only | bool
+  block:
+    - name: Require confirmation
+      ansible.builtin.assert:
+        that: etcd_backup_confirm | bool
+        fail_msg: >-
+          Read the plan above, then run again with etcd_backup_confirm=true
+          (just etcd-backup asks for you).
+        quiet: true
+
+    - name: Back up
+      ansible.builtin.include_tasks: take.yml

@@ -1,0 +1,6 @@
+---
+# Ansible collections. AAP installs these on project sync; scripts/setup.sh
+# installs them into .ansible/collections for workstation runs.
+collections:
+  - name: kubernetes.core
+    version: "7.0.0"

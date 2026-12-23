@@ -1,0 +1,98 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  setup:
+    # What a user runs: plain `just setup`, then again over the existing .venv.
+    name: setup (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: rhel-9, runner: ubuntu-latest, image: "registry.access.redhat.com/ubi9/ubi:latest"}
+          - {name: macos, runner: macos-latest, image: ""}
+    steps:
+      - name: Install packages (RHEL)
+        if: matrix.image != ''
+        run: dnf -y -q install --setopt=install_weak_deps=False python3.14 git-core && dnf -q clean all
+      - uses: actions/checkout@v5
+      - name: Install Python (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: First setup
+        run: |
+          PYTHON=python3.14 scripts/setup.sh
+          scripts/doctor.sh --offline
+      - name: Repeat setup, coming back from --dev
+        run: |
+          touch .venv/.pqc-dev
+          PYTHON=python3.14 scripts/setup.sh
+          test -s .venv/.pqc-stamp
+          test ! -e .venv/.pqc-dev
+          scripts/doctor.sh --offline
+  checks:
+    runs-on: ubuntu-latest
+    # Every step runs on RHEL 9 (UBI 9), with RHEL's own Python.
+    container: registry.access.redhat.com/ubi9/ubi:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Newest supported toolchain (pinned in requirements*.txt).
+          - {name: latest, python: "3.14", constraints: ""}
+          # Every ansible-core release still in use, oldest first.
+          # 2.16 is what AAP 2.5 execution environments ship.
+          - {name: ansible-core-2.16, python: "3.12", constraints: "ansible-core==2.16.*"}
+          - {name: ansible-core-2.17, python: "3.12", constraints: "ansible-core==2.17.*"}
+          - {name: ansible-core-2.18, python: "3.12", constraints: "ansible-core==2.18.*"}
+          - {name: ansible-core-2.19, python: "3.12", constraints: "ansible-core==2.19.*"}
+          - {name: ansible-core-2.20, python: "3.14", constraints: "ansible-core==2.20.*"}
+          - {name: ansible-core-2.21, python: "3.14", constraints: "ansible-core==2.21.*"}
+    name: checks (${{ matrix.name }})
+    env:
+      PYTHONWARNINGS: "ignore:DSA is deprecated"
+      ANSIBLE_CONFIG: ${{ github.workspace }}/ansible.cfg
+    steps:
+      - name: Install packages
+        run: >-
+          dnf -y -q install --setopt=install_weak_deps=False
+          python${{ matrix.python }} git-core perl-interpreter diffutils findutils which file tar
+          && dnf -q clean all
+      - uses: actions/checkout@v5
+      - name: Trust the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Public-safety scan
+        run: scripts/check-public-safe.sh
+      - name: Create .venv
+        run: |
+          if [ -n "${{ matrix.constraints }}" ]; then
+            python${{ matrix.python }} -m venv .venv
+            .venv/bin/pip install --quiet "${{ matrix.constraints }}" kubernetes PyYAML jsonpatch pytest
+            .venv/bin/ansible-galaxy collection install -r collections/requirements.yml -p .ansible/collections
+          else
+            PYTHON=python${{ matrix.python }} scripts/setup.sh --dev
+          fi
+      - name: Unit tests
+        run: .venv/bin/pytest
+      - name: Syntax check
+        run: .venv/bin/ansible-playbook --syntax-check access_check.yml etcd_backup.yml
+      - name: ansible-test sanity
+        run: |
+          ln -sfn ../../.ansible/collections/ansible_collections/kubernetes collections/ansible_collections/kubernetes
+          cd collections/ansible_collections/v1k0d3n/ocp_pqc_remediate
+          ../../../../.venv/bin/ansible-test sanity --venv --python ${{ matrix.python }}
+      - name: Lint
+        if: matrix.name == 'latest'
+        run: |
+          .venv/bin/pip install --quiet "shellcheck-py==0.12.0.*"
+          .venv/bin/yamllint -s .
+          .venv/bin/ansible-lint --offline
+          .venv/bin/shellcheck scripts/*.sh .githooks/pre-commit

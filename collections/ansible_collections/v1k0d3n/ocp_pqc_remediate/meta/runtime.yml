@@ -1,0 +1,3 @@
+---
+# Lowest ansible-core tested in CI. AAP 2.5 execution environments ship 2.16.
+requires_ansible: ">=2.16.0"

@@ -1,0 +1,69 @@
+---
+- name: Validate the access profile
+  ansible.builtin.assert:
+    that: access_check_profile in access_check_requirements
+    fail_msg: "access_check_profile must be one of: {{ access_check_requirements.keys() | join(', ') }}"
+    quiet: true
+
+- name: Identify the current user (SelfSubjectReview)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: authentication.k8s.io/v1
+      kind: SelfSubjectReview
+  register: access_check_whoami
+  changed_when: false
+  failed_when: false
+
+- name: Stop when the cluster cannot be reached or the login is not valid
+  ansible.builtin.fail:
+    msg: >-
+      Cannot reach the cluster API as an authenticated user:
+      {{ (access_check_whoami.msg | default('no response'))[:400] }}.
+      Workstation: run `just login https://api.<cluster>:6443`. AAP: attach an
+      "OpenShift or Kubernetes API Bearer Token" credential.
+  when: access_check_whoami.failed | default(false) or access_check_whoami.result is not defined
+
+- name: Ask the API which required actions are allowed (SelfSubjectAccessReview)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: authorization.k8s.io/v1
+      kind: SelfSubjectAccessReview
+      spec:
+        resourceAttributes: "{{ {'verb': item.verb, 'group': item.group, 'resource': item.resource}
+          | combine({'subresource': item.subresource} if item.subresource is defined else {})
+          | combine({'namespace': item.namespace} if item.namespace is defined else {})
+          | combine({'name': item.name} if item.name is defined else {}) }}"
+  loop: "{{ access_check_requirements[access_check_profile] }}"
+  loop_control:
+    label: >-
+      {{ item.verb }} {{ item.resource }}{{ '/' ~ item.subresource if item.subresource is defined else '' }}
+      {{- '.' ~ item.group if item.group else '' }}{{ '/' ~ item.name if item.name is defined else '' }}
+      {{- ' -n ' ~ item.namespace if item.namespace is defined else '' }}
+  register: access_check_reviews
+  changed_when: false
+
+- name: Summarize access
+  ansible.builtin.set_fact:
+    access_check_result:
+      user: "{{ access_check_whoami.result.status.userInfo.username | default('unknown') }}"
+      groups: "{{ access_check_whoami.result.status.userInfo.groups | default([]) }}"
+      profile: "{{ access_check_profile }}"
+      missing: "{{ access_check_reviews.results | rejectattr('result.status.allowed', 'true') | map(attribute='item') | list }}"
+      total: "{{ access_check_reviews.results | length }}"
+
+- name: Show access
+  ansible.builtin.debug:
+    msg: "{{ ['Identity: ' ~ access_check_result.user, 'Profile:  ' ~ access_check_result.profile ~ ' (' ~ access_check_result.total ~ ' checks)']
+      + (['All required permissions are granted.'] if not access_check_result.missing else
+         ['MISSING ' ~ (access_check_result.missing | length) ~ ':']
+         + access_check_result.missing | map('v1k0d3n.ocp_pqc_remediate.access_check_line') | list) }}"
+
+- name: Stop when required permissions are missing
+  ansible.builtin.fail:
+    msg: >-
+      {{ access_check_result.missing | length }} required permission(s) missing for the
+      {{ access_check_profile }} profile. These are cluster-admin level (a privileged pod on a
+      control-plane node); use a cluster-admin identity. Confirm each with the `oc auth can-i` command shown above.
+  when: access_check_result.missing | length > 0 and access_check_fail_on_missing | bool
