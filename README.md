@@ -9,7 +9,7 @@ the read-only audit. The audit tells you what to fix. This project changes
 the cluster, so it needs cluster-admin, and every playbook shows its plan
 and asks before it changes anything.
 
-Version 0.3.0: etcd backup, and the TLS 1.3 change with preflight, apply,
+Version 0.4.0: etcd backup, and the TLS 1.3 change with preflight, apply,
 verify and rollback. It is not 1.0 yet: run it on a test cluster first.
 
 ## Take an etcd backup
@@ -64,9 +64,23 @@ itself.
 
 Step 4 runs only when you can reach every control-plane node over SSH. That
 is the way back if the API stops answering. `just tls-preflight` checks it;
-`just ssh-verify` checks only that.
+`just ssh-verify` checks only that, and tells you which of your keys the
+nodes accept.
 
-Run `just` on its own for a menu.
+Run `just` on its own for a menu, or `just workflow` for the typical order
+of work.
+
+## Audit before and after
+
+[ansible-ocp-pqc-compliance](https://github.com/v1k0d3n/ansible-ocp-pqc-compliance)
+reports what is still open. Run it before the first step and after the
+last:
+
+```sh
+just audit        # in ansible-ocp-pqc-compliance, before
+just audit        # after
+just compare      # what was fixed, what regressed
+```
 
 ## Docs
 

@@ -633,6 +633,14 @@ def test_step4_is_blocked_when_ssh_fails_and_the_other_steps_are_not():
     assert not r["fail"]                                         # the other steps may still run
 
 
+def test_step4_says_when_the_nodes_accept_no_ssh_key_at_all():
+    text = "\n".join(run(ssh=dict(BAD_SSH, accepted_keys=0))["lines"])
+    assert "accept no SSH key at all" in text
+    for count in (None, 2):
+        assert "accept no SSH key at all" not in "\n".join(run(ssh=dict(BAD_SSH, accepted_keys=count))["lines"])
+    assert "accept no SSH key at all" not in "\n".join(run(ssh=BAD_SSH)["lines"])
+
+
 def test_step4_break_glass_access_not_checked_is_said_and_never_counts_as_checked():
     r = run(ssh=None)
     assert r["break_glass"] == "unchecked" and "not checked in this run" in "\n".join(r["lines"])

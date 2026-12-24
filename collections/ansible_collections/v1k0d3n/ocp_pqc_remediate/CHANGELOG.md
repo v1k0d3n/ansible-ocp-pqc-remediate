@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.4.0
+
+Break-glass access is easier to fix, and this project and the audit are
+held in step. The TLS steps themselves are unchanged.
+
+- `just ssh-verify`: when a node refuses your key, it lists the keys the
+  control-plane nodes accept (read from the API) and the public keys on your
+  workstation (SSH agent and `~/.ssh/*.pub`), says which ones match, and
+  gives the command to use the matching key. It prints the key type and
+  SHA-256 fingerprint only, never the key's comment, and reads no private
+  key.
+- When the control-plane nodes accept no SSH key at all, `just ssh-verify`
+  and the Step 4 preflight say so: SSH break-glass is not possible until a
+  key is added.
+- `docs/BREAK-GLASS.md` is the one recovery guide for this project and for
+  ansible-ocp-pqc-compliance.
+- `just workflow` and `w` in the menu show the typical order of work. The
+  menu follows that order.
+- `companion.yml` records what this project and ansible-ocp-pqc-compliance
+  must keep the same: shared `just` recipes, the four step names, the
+  restore commands, and the commands, docs and controls each names from the
+  other. Unit tests hold this project to it. `just companion` (part of
+  `just check`) compares the two projects when both are checked out side by
+  side.
+
 ## 0.3.0
 
 Apply, verify and rollback of the TLS 1.3 change, ported from

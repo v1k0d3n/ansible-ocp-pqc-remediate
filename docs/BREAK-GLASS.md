@@ -3,6 +3,10 @@
 Use this when the API cannot be reached after a control-plane TLS change
 (Step 4) and `just tls-api-rollback` cannot run.
 
+This is the one recovery guide for both projects. The audit,
+[ansible-ocp-pqc-compliance](https://github.com/v1k0d3n/ansible-ocp-pqc-compliance),
+changes nothing and links here.
+
 ## Before a control-plane change
 
 1. Take an etcd backup: `just etcd-backup`. See [ETCD-BACKUP.md](ETCD-BACKUP.md).
@@ -10,7 +14,10 @@ Use this when the API cannot be reached after a control-plane TLS change
    needed) where you can use it.
 3. Run `just tls-preflight`. It logs in to every control-plane node over
    SSH and confirms the recovery kubeconfig is there. Step 4 is blocked
-   until that works. To run only this check: `just ssh-verify`.
+   until that works. To run only this check: `just ssh-verify`. When a
+   node refuses your key, it lists the keys the nodes accept and which of
+   yours match. When the nodes accept no key at all, it says so: add one
+   before Step 4 ([TLS.md](TLS.md#ssh-access-to-the-control-plane-nodes)).
 4. No SSH by design: log in on the console of every control-plane node and
    become root, then use `-e tls_break_glass_access=console`.
 5. Save the break-glass command for your cluster. Keep it outside the
@@ -27,6 +34,11 @@ Use this when the API cannot be reached after a control-plane TLS change
    ```sh
    just tls-api-break-glass -e tls_backup=tls-backups/<time>-step4
    ```
+
+   The audit also writes `reports/<run>/break-glass.txt` with every run:
+   the same restore commands for the APIServer, IngressController and
+   KubeletConfig TLS settings as they were when that audit ran. Use it when
+   a change was made by hand and there is no `tls-backups/` folder.
 
 ## `oc` cannot reach the API after the change
 
@@ -78,8 +90,21 @@ Use this when the API cannot be reached after a control-plane TLS change
    node at a time and stops when a node fails, so the other nodes keep
    running.
 2. `just tls-kubelet-worker-rollback` (or `tls-kubelet-master-rollback`).
+   For a change made by hand: the KubeletConfig lines in section 1 of the
+   audit's `break-glass.txt`.
 3. If the node stays `NotReady`, open a Red Hat support case.
 
 ## Routes fail after the ingress change
 
-The API is not affected. `just tls-ingress-rollback`.
+The API is not affected. `just tls-ingress-rollback`. For a change made by
+hand: the IngressController line in section 1 of the audit's
+`break-glass.txt`.
+
+## After recovery
+
+Record the state you returned to. In ansible-ocp-pqc-compliance:
+
+```sh
+just audit
+just compare
+```

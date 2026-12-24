@@ -13,27 +13,56 @@ status_line() {
   printf '%s.venv:%s %s   %scluster:%s %s   %slast backup:%s %s\n' "$dim" "$off" "$venv" "$dim" "$off" "$login" "$dim" "$off" "${latest:-none}"
 }
 
-# key|recipe|label   (section headers start with #)
+# The typical order of work. Also printed by `just workflow`.
+workflow() {
+  cat <<'TEXT'
+Typical workflow. Each command shows its plan. Nothing changes without asking.
+
+  1. just setup                    install everything into .venv
+  2. just login <api-url>          log in (the changes need cluster-admin)
+  3. just access                   permissions for the etcd backup
+     just access-tls               permissions for the TLS 1.3 steps
+  4. just etcd-backup              back up first
+  5. just tls-preflight            which steps can run, and why not
+  6. just ssh-verify               the way back in if the API stops answering (Step 4 needs it)
+  7. One step at a time, in this order: ingress, kubelet-worker, kubelet-master, api
+       just tls-<step>-dry-run     shows the change, changes nothing
+       just tls-<step>-apply       backs up, applies, waits, verifies
+       just tls-<step>-verify      tests real TLS handshakes
+  8. just tls-verify               every step at once
+
+  Undo, in reverse order:          just tls-<step>-rollback
+  API unreachable after Step 4:    docs/BREAK-GLASS.md
+
+  Audit before and after with ansible-ocp-pqc-compliance: just audit, then just compare.
+TEXT
+}
+if [[ ${1:-} == --workflow ]]; then workflow; exit 0; fi
+
+# key|recipe|label   (section headers start with #). In the order of the workflow.
 ITEMS='#Start here
 1|setup|Set up .venv and dependencies (safe to re-run)
 2|doctor|Check workstation, login and cluster
-#Cluster access
+#Before you change anything
 3|access|Check the permissions the etcd backup needs (read-only)
-#etcd backup
-4|etcd-backup-plan|Show what the backup would do (read-only)
-5|etcd-backup|Take a backup and copy it off the node (asks first)
-6|backups|List local backups
+4|access-tls|Check the permissions the TLS 1.3 steps need (read-only)
+5|etcd-backup-plan|Show what the etcd backup would do (read-only)
+6|etcd-backup|Take an etcd backup and copy it off the node (asks first)
 7|verify-backup|Check the newest backup against its checksums
-#TLS 1.3
 8|tls-preflight|Check whether each TLS 1.3 step can run (changes nothing)
-9|tls-@-dry-run|Show what one step would change (dry run, changes nothing)
-10|tls-@-apply|Apply one step (asks first, backs up, waits, verifies)
-11|tls-@-verify|Test TLS handshakes on one step (changes nothing)
-12|tls-@-rollback|Undo one step from its backup (asks first)
-13|tls-verify|Test TLS handshakes on every step (changes nothing)
-14|ssh-verify|Check SSH to the control-plane nodes (break-glass access)
+9|ssh-verify|Check SSH to the control-plane nodes (break-glass access, Step 4 needs it)
+10|tls-api-break-glass|Print the break-glass restore for Step 4 (keep it off the cluster)
+#TLS 1.3, one step at a time: ingress, kubelet-worker, kubelet-master, api
+11|tls-@-dry-run|Show what one step would change (dry run, changes nothing)
+12|tls-@-apply|Apply one step (asks first, backs up, waits, verifies)
+13|tls-@-verify|Test TLS handshakes on one step (changes nothing)
+#Check and undo
+14|tls-verify|Test TLS handshakes on every step (changes nothing)
+15|tls-@-rollback|Undo one step from its backup (asks first)
+16|backups|List local etcd backups
+17|tls-backup-list|List the states saved by the apply commands
 #Develop
-15|check|Run the fast CI checks (tests, lint, public-safety)'
+18|check|Run the fast CI checks (tests, lint, public-safety, companion)'
 
 while true; do
   echo
@@ -42,11 +71,14 @@ while true; do
   echo "$ITEMS" | while IFS='|' read -r key recipe label; do
     if [[ $key == \#* ]]; then printf '\n %s%s%s\n' "$bold" "${key#\#}" "$off"; else printf '  %3s) %s\n' "$key" "$label"; fi
   done
-  printf '\n    l) login to a cluster   q) quit\n'
+  printf '\n    w) typical workflow   l) login to a cluster   q) quit\n'
   printf '\nChoose: '
   read -r choice || exit 0
   case "$choice" in
     q|Q|"") exit 0 ;;
+    w|W)
+      echo; workflow
+      printf '\n%sPress Enter for the menu%s' "$dim" "$off"; read -r _ ;;
     l|L)
       printf 'API URL (https://api.<cluster>:6443): '; read -r server
       [[ -n $server ]] && just login "$server" ;;
