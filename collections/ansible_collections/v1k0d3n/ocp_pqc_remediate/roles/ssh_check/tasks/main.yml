@@ -1,0 +1,14 @@
+---
+# just ssh-verify: the probe, its report, and a failure unless every
+# control-plane node passed.
+- name: Check SSH to every control-plane node
+  ansible.builtin.include_tasks: probe.yml
+
+- name: Show the result
+  ansible.builtin.debug:
+    msg: "{{ ssh_check_result.lines | join('\n') }}"
+
+- name: Stop unless every control-plane node is reachable
+  ansible.builtin.fail:
+    msg: "SSH to the control-plane nodes is not ready (see above). Console access to the nodes also works for a break-glass restore."
+  when: not ssh_check_result.ok

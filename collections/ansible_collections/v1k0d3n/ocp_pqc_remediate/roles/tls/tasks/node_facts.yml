@@ -1,6 +1,6 @@
 ---
 # One temporary privileged pod on one control-plane node (as oc debug node)
-# reads three facts. The namespace is always deleted. A failure here is
+# reads four facts. The namespace is always deleted. A failure here is
 # reported as a RISK on Step 4, never as a pass.
 - name: Check the node, then always remove the helper namespace
   vars:

@@ -1,0 +1,64 @@
+---
+# Written before the change. The rollback restores exactly this.
+- name: Stop unless the backup folder is a path
+  ansible.builtin.assert:
+    that:
+      - tls_backup_dir is string
+      - tls_backup_dir is match('^/')
+    fail_msg: "tls_backup_dir must be an absolute path (got {{ tls_backup_dir }}). Nothing was changed."
+    quiet: true
+
+- name: Name the backup
+  ansible.builtin.set_fact:
+    tls_backup_path: "{{ tls_backup_dir }}/{{ tls_run }}-step{{ tls_step }}"
+    tls_state: "{{ tls_change | v1k0d3n.ocp_pqc_remediate.tls_backup_state(tls_preflight.cluster.id,
+      now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ')) }}"
+
+- name: Create the backup folder, owner only
+  ansible.builtin.file:
+    path: "{{ tls_backup_path }}"
+    state: directory
+    mode: "0700"
+
+- name: Save the state the rollback restores
+  ansible.builtin.copy:
+    dest: "{{ tls_backup_path }}/state.json"
+    content: "{{ tls_state | to_nice_json }}\n"
+    mode: "0600"
+
+- name: Read the backup back
+  ansible.builtin.slurp:
+    src: "{{ tls_backup_path }}/state.json"
+  register: tls_state_read
+
+- name: Stop unless the backup reads back exactly
+  ansible.builtin.assert:
+    that: (tls_state_read.content | b64decode | from_json) == tls_state
+    fail_msg: "The backup does not read back correctly: {{ tls_backup_path }}/state.json. Nothing was changed."
+    quiet: true
+
+- name: Save the objects as they are now, for reference
+  ansible.builtin.copy:
+    dest: "{{ tls_backup_path }}/{{ item.name }}"
+    content: "{{ item.content | to_nice_yaml }}"
+    mode: "0600"
+  loop:
+    - {name: object-before.yaml, content: "{{ tls_now.target }}"}
+    - {name: machineconfigpools-before.yaml, content: "{{ tls_now.pools }}"}
+    - {name: kubeletconfigs-before.yaml, content: "{{ tls_raw.kubeletconfigs }}"}
+  loop_control:
+    label: "{{ item.name }}"
+  when: item.content | length > 0
+
+- name: Save the break-glass command (step 4)
+  ansible.builtin.copy:
+    dest: "{{ tls_backup_path }}/break-glass.txt"
+    content: "{{ tls_state.prev_profile | v1k0d3n.ocp_pqc_remediate.tls_break_glass(
+      'backup ' ~ tls_backup_path ~ ' (cluster ' ~ tls_state.cluster_id ~ ', taken ' ~ tls_state.time ~ ')') | join('\n') }}\n"
+    mode: "0600"
+  when: tls_step | string == '4'
+
+- name: Show the backup
+  ansible.builtin.debug:
+    msg: "{{ ['Backup written: ' ~ tls_backup_path, 'Previous profile: ' ~ (tls_state.prev_profile | to_json if tls_state.prev_profile else 'unset')]
+      + (['Break-glass command (keep it outside the cluster): ' ~ tls_backup_path ~ '/break-glass.txt'] if tls_step | string == '4' else []) }}"

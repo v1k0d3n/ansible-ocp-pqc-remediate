@@ -1,21 +1,14 @@
 ---
 # Checks before any change. Every API call is a get, a list or a server-side
-# dry run. With tls_node_checks, one temporary pod reads three facts from a
-# control-plane node and is removed.
+# dry run. With tls_node_checks, one temporary pod reads four facts from a
+# control-plane node and is removed. While Step 4 is open, the plain
+# preflight and Step 4 also log in to every control-plane node over SSH:
+# the access a break-glass restore needs.
 #
 # Sets tls_preflight: the status of each step and every reason.
 
 - name: Check the settings
-  ansible.builtin.assert:
-    that:
-      - tls_ingress_controller is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
-      - tls_worker_pool is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
-      - tls_control_plane_pool is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
-      - tls_worker_pool != tls_control_plane_pool
-    fail_msg: >-
-      tls_ingress_controller, tls_worker_pool and tls_control_plane_pool must be
-      Kubernetes names, and the two pools must differ.
-    quiet: true
+  ansible.builtin.include_tasks: params.yml
 
 - name: Read the cluster (read-only)
   kubernetes.core.k8s_info:
@@ -23,6 +16,7 @@
     kind: "{{ item.kind }}"
     name: "{{ item.name | default(omit) }}"
     namespace: "{{ item.namespace | default(omit) }}"
+    field_selectors: "{{ item.field_selectors | default(omit) }}"
   loop: "{{ tls_reads }}"
   loop_control:
     label: "{{ item.kind }}{{ '/' ~ item.name if item.name is defined else '' }}"
@@ -39,15 +33,9 @@
 - name: Keep what the checks need
   ansible.builtin.set_fact:
     tls_raw: "{{ tls_read_results.results | v1k0d3n.ocp_pqc_remediate.tls_raw(tls_machineconfig_results.results) }}"
-    tls_params:
-      ingress_controller: "{{ tls_ingress_controller }}"
-      worker_pool: "{{ tls_worker_pool }}"
-      control_plane_pool: "{{ tls_control_plane_pool }}"
-      ignore_operators: "{{ tls_ignore_operators if tls_ignore_operators is not string
-        else (tls_ignore_operators | split(',') | map('trim') | select | list) }}"
-    tls_run: "{{ now(utc=true).strftime('%Y%m%dT%H%M%SZ') }}"
     tls_node_facts: {}
     tls_local_backup: ""
+    tls_ssh: {}
 
 - name: Work out the node check and the dry runs
   ansible.builtin.set_fact:
@@ -72,6 +60,21 @@
     - tls_node_checks | bool
     - tls_requests.node is not none
     - tls_requests.image is none
+
+- name: Check break-glass access for Step 4
+  when:
+    - tls_requests.ssh
+    - tls_break_glass_access == 'ssh'
+    - (tls_step | string) in ['', '4']
+  block:
+    - name: Log in to every control-plane node over SSH
+      ansible.builtin.include_role:
+        name: v1k0d3n.ocp_pqc_remediate.ssh_check
+        tasks_from: probe
+
+    - name: Keep the answer
+      ansible.builtin.set_fact:
+        tls_ssh: "{{ ssh_check_result }}"
 
 - name: Server-side dry run of each step (changes nothing)
   kubernetes.core.k8s:
@@ -107,7 +110,7 @@
   ansible.builtin.set_fact:
     tls_preflight: "{{ tls_raw | v1k0d3n.ocp_pqc_remediate.tls_preflight(tls_params, tls_node_facts,
       tls_dry_apply.results | v1k0d3n.ocp_pqc_remediate.tls_dry_run_answers(tls_dry_patch.results),
-      tls_local_backup, tls_node_checks | bool) }}"
+      tls_local_backup, tls_node_checks | bool, tls_ssh) }}"
 
 - name: Show the preflight
   ansible.builtin.debug:

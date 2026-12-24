@@ -18,15 +18,28 @@ from __future__ import annotations
 import base64
 import datetime
 import gzip
+import json
 import re
 from urllib.parse import unquote_to_bytes
 
+from ansible_collections.v1k0d3n.ocp_pqc_remediate.plugins.module_utils.tls_state import (  # noqa: F401
+    PROTECTED_OPERATORS, STATIC_POD_OPERATORS, ReadError, _get, _is, _name, is_num, kubeletconfig_failure,
+    pool_machines, pool_rendered, pool_sources, pool_state, static_pods_settled, unstable_operators)
 from ansible_collections.v1k0d3n.ocp_pqc_remediate.plugins.plugin_utils import etcd_backup
 
 FIELD_MANAGER = "tls13-prep"
 MODERN = {"type": "Modern", "modern": {}}
 STEPS = ("1", "2", "3", "4")
+# The name of each step in the just commands: just tls-<name>-<action>.
+STEP_NAMES = {"1": "ingress", "2": "kubelet-worker", "3": "kubelet-master", "4": "api"}
+# How you reach a control-plane node when the API does not answer: ssh is
+# checked from here, console is your statement and is not checked.
+BREAK_GLASS_ACCESS = ("ssh", "console")
 NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
+# An image reference that is safe to pass to a shell on the node.
+IMAGE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,499}$")
+# Why a container is waiting when its image cannot be pulled.
+PULL_FAILURES = ("ImagePullBackOff", "ErrImagePull")
 POOL_LABEL = "pools.operator.machineconfiguration.openshift.io/%s"
 INGRESS_NAMESPACE = "openshift-ingress-operator"
 ROUTER_NAMESPACE = "openshift-ingress"
@@ -36,56 +49,13 @@ GITOPS_RE = re.compile(r"argocd|gitops|flux|kustomize-controller|helm-controller
 # A TLS minimum below 1.3 in a node file, as a flag, YAML or JSON.
 BELOW_TLS13_RE = re.compile(
     r"(?:tls-min-version[= ]\"?|tlsMinVersion\"?\s*[:=]\s*\"?|minTLSVersion\"?\s*[:=]\s*\"?)VersionTLS1([0-2])")
-# Operators with static pods on every control-plane node: (read key, kind).
-STATIC_POD_OPERATORS = (("kubeapiserver", "KubeAPIServer"), ("etcd", "Etcd"),
-                        ("kubecontrollermanager", "KubeControllerManager"), ("kubescheduler", "KubeScheduler"))
-# Operators these steps roll out or depend on. tls_ignore_operators cannot
-# excuse them.
-PROTECTED_OPERATORS = ("authentication", "dns", "etcd", "ingress", "kube-apiserver", "kube-controller-manager",
-                       "kube-scheduler", "machine-config", "network", "openshift-apiserver")
 # Reads that exist only where the cluster runs its own control plane.
 SELF_MANAGED_READS = ("pools", "kubeletconfigs", "machineconfigs", "kubeapiserver", "etcd",
                       "kubecontrollermanager", "kubescheduler")
 DAY = 86400
 
 
-class ReadError(Exception):
-    """A value a decision depends on could not be read."""
-
-
 # ------------------------------------------------------------------ helpers
-def _get(obj, *path):
-    for key in path:
-        if not isinstance(obj, dict):
-            return None
-        obj = obj.get(key)
-    return obj
-
-
-def _name(obj):
-    return _get(obj, "metadata", "name")
-
-
-def _cond(obj, kind):
-    for c in _get(obj, "status", "conditions") or []:
-        if c.get("type") == kind:
-            return c
-    return {}
-
-
-def _is(obj, kind):
-    return _cond(obj, kind).get("status") == "True"
-
-
-def is_num(value):
-    """A non-negative whole number, as the API returns it or as text."""
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, int):
-        return value >= 0
-    return isinstance(value, str) and value.isdigit()
-
-
 def profile_of(obj):
     """spec.tlsSecurityProfile, or None when unset."""
     return _get(obj, "spec", "tlsSecurityProfile") or None
@@ -104,6 +74,8 @@ def validate_params(params):
             problems.append("tls_%s: '%s' is not a valid Kubernetes name" % (key, value))
     if not problems and params["worker_pool"] == params["control_plane_pool"]:
         problems.append("tls_worker_pool and tls_control_plane_pool must differ")
+    if params.get("break_glass_access", "ssh") not in BREAK_GLASS_ACCESS:
+        problems.append("tls_break_glass_access must be ssh or console (got '%s')" % params.get("break_glass_access"))
     return problems
 
 
@@ -144,75 +116,7 @@ def profile_patch(profile):
 
 
 # ------------------------------------------------------------------ operators
-def unstable_operators(cos, ignore=()):
-    """(unstable, ignored): ClusterOperators not Available, Degraded or
-    Progressing, as "name (why)". Raises ReadError on an empty list."""
-    if not cos:
-        raise ReadError("no ClusterOperators returned")
-    bad, ignored = [], []
-    for co in sorted(cos, key=lambda c: _name(c) or ""):
-        why = []
-        if not _is(co, "Available"):
-            why.append("not Available")
-        if _is(co, "Degraded"):
-            why.append("Degraded")
-        if _is(co, "Progressing"):
-            why.append("Progressing")
-        if why:
-            entry = "%s (%s)" % (_name(co), ", ".join(why))
-            (ignored if _name(co) in ignore else bad).append(entry)
-    return bad, ignored
-
-
-def static_pods_settled(operators, before=-1):
-    """True when every control-plane node runs the latest revision of each
-    static-pod operator, and kube-apiserver's latest revision is newer than
-    `before`. operators: {read key: object}."""
-    latest = _get(operators.get("kubeapiserver"), "status", "latestAvailableRevision")
-    if not is_num(latest) or int(latest) <= before:
-        return False
-    for key, _kind in STATIC_POD_OPERATORS:
-        obj = operators.get(key)
-        latest = _get(obj, "status", "latestAvailableRevision")
-        statuses = _get(obj, "status", "nodeStatuses") or []
-        if not is_num(latest) or not statuses:
-            return False
-        for st in statuses:
-            if st.get("currentRevision") != latest:
-                return False
-            if st.get("targetRevision") not in (None, 0, latest):
-                return False
-    return True
-
-
 # ------------------------------------------------------------------ pools
-def pool_machines(pool):
-    count = _get(pool, "status", "machineCount")
-    if not is_num(count):
-        raise ReadError("pool %s machineCount is '%s'" % (_name(pool), count))
-    return int(count)
-
-
-def pool_sources(pool):
-    return [s.get("name") for s in _get(pool, "spec", "configuration", "source") or [] if s.get("name")]
-
-
-def pool_rendered(pool):
-    return _get(pool, "spec", "configuration", "name") or ""
-
-
-def pool_state(pool):
-    """settled: every machine runs the pool's rendered config. degraded: the
-    pool reports Degraded. updating: anything else."""
-    if _is(pool, "Degraded"):
-        return "degraded"
-    spec, status = pool_rendered(pool), _get(pool, "status", "configuration", "name")
-    machines, updated = _get(pool, "status", "machineCount"), _get(pool, "status", "updatedMachineCount")
-    if spec and spec == status and _is(pool, "Updated") and is_num(machines) and updated == machines:
-        return "settled"
-    return "updating"
-
-
 def pool_has_selector_label(pool):
     """The KubeletConfig of a step selects its pool by this label. The MCO
     sets it on the built-in master and worker pools only."""
@@ -307,14 +211,6 @@ def pools_of_kubeletconfig(pools, kubeletconfig, mcs):
             if any((mcs.get(s) or {}).get("owner") == kubeletconfig for s in pool_sources(p))]
 
 
-def kubeletconfig_failure(kubeletconfig):
-    """The newest condition when it is a Failure, else None."""
-    conditions = _get(kubeletconfig, "status", "conditions") or []
-    if conditions and str(conditions[-1].get("type", "")).startswith("Failure"):
-        return "%s %s" % (conditions[-1].get("type"), conditions[-1].get("message") or "")
-    return None
-
-
 # ------------------------------------------------------------------ objects
 def gitops_managers(obj, field_manager=FIELD_MANAGER):
     """Field managers that indicate the object is reconciled from elsewhere."""
@@ -354,14 +250,48 @@ def pdbs_blocking_drain(pdbs):
     return sorted(out)
 
 
+def pods_failing_pulls(pods):
+    """Pods with a container that cannot pull its image now, as
+    namespace/name."""
+    out = []
+    for pod in pods or []:
+        status = pod.get("status") or {}
+        waiting = [_get(c, "state", "waiting", "reason")
+                   for c in (status.get("initContainerStatuses") or []) + (status.get("containerStatuses") or [])]
+        if any(w in PULL_FAILURES for w in waiting):
+            out.append("%s/%s" % (_get(pod, "metadata", "namespace"), _name(pod)))
+    return sorted(out)
+
+
+def release_image(clusterversion):
+    """The release image of the running version, or "" when it is missing
+    or not safe to hand to a shell."""
+    image = _get(clusterversion, "status", "desired", "image")
+    return image if isinstance(image, str) and IMAGE_RE.match(image) else ""
+
+
+def pull_error(text):
+    """The reason in a skopeo error line, without its log prefix."""
+    text = " ".join(str(text or "").replace('\\"', '"').split())
+    found = re.search(r'msg="(.*)', text)
+    if found:
+        text = found.group(1).rstrip('"')
+    text = re.sub(r'^Error parsing image name "[^"]*": ', "", text)
+    return text[:300] or "no error text"
+
+
 def parse_node_facts(stdout):
-    """{recovery, backup, openssl} from the node check's KEY=value lines.
-    Raises ReadError unless both yes/no answers are present."""
+    """{recovery, backup, openssl, pull, pull_error} from the node check's
+    KEY=value lines. pull: True (the node reached the registry of the
+    release image), False, or None (not tested). Raises ReadError unless
+    both yes/no answers are present."""
     values = dict(line.split("=", 1) for line in (stdout or "").splitlines() if "=" in line)
     if values.get("RECOVERY") not in ("yes", "no") or values.get("BACKUP") not in ("yes", "no"):
         raise ReadError("the node check returned no answer")
     return {"recovery": values["RECOVERY"] == "yes", "backup": values["BACKUP"] == "yes",
-            "openssl": values.get("OPENSSL", "").strip()}
+            "openssl": values.get("OPENSSL", "").strip(),
+            "pull": {"yes": True, "no": False}.get(values.get("PULL", "").strip()),
+            "pull_error": pull_error(values.get("PULLERR")) if values.get("PULL", "").strip() == "no" else ""}
 
 
 def recent_local_backup(backups, cluster_id, now, max_age=DAY):
@@ -447,7 +377,7 @@ def _one(raw, key):
 
 
 # ------------------------------------------------------------------ preflight
-def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, node_checks=True):
+def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, node_checks=True, ssh=None):
     """Read-only checks before any change.
 
     raw          {key: [objects read with k8s_info]}, plus "machineconfigs"
@@ -458,6 +388,8 @@ def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, no
     dry_runs     [{"step", "ok", "msg"}] answers to the returned dry_runs
                  requests, or None on the first pass.
     local_backup recent_local_backup() result.
+    ssh          ssh_check.report() result: SSH from here to every
+                 control-plane node. None: not checked in this run.
 
     Status of each step:
       READY  safe to apply
@@ -481,6 +413,7 @@ def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, no
         return _result(rep, params, patch_kc, step_pools, {}, None, [], [], dry_runs)
 
     ic_name = params["ingress_controller"]
+    break_glass = "unchecked"
 
     # ---------------------------------------------------------------- cluster
     rep.section("Cluster")
@@ -804,6 +737,31 @@ def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, no
             rep.passed("break-glass kubeconfig present on %s (docs/BREAK-GLASS.md)" % node)
         else:
             rep.set_status("4", "RISK", "break-glass kubeconfig not found on %s" % node)
+        # The way back when the API stops answering: a shell on a
+        # control-plane node. Without it Step 4 cannot be undone.
+        if api_type == "Modern":
+            break_glass = "not needed"
+        elif params.get("break_glass_access", "ssh") == "console":
+            break_glass = "console"
+            rep.set_status("4", "RISK", "break-glass access not checked: you stated console access to every "
+                           "control-plane node (tls_break_glass_access=console). Confirm you can log in there and "
+                           "become root (docs/BREAK-GLASS.md).")
+        elif ssh is None:
+            rep.info("break-glass access (SSH from here to every control-plane node): not checked in this run. "
+                     "just tls-preflight and Step 4 check it.")
+        elif ssh.get("ok"):
+            break_glass = "ssh"
+            rep.passed("break-glass access: SSH from here works on all %s control-plane nodes, recovery kubeconfig "
+                       "present on each" % ssh.get("total"))
+        else:
+            break_glass = "failed"
+            first = (ssh.get("failed") or [{}])[0]
+            rep.set_status("4", "BLOCK", "no break-glass access: SSH from here passed on %s of %s control-plane "
+                           "nodes (%s: %s). If the API stops answering, Step 4 can only be undone on a node. Fix "
+                           "it and check with just ssh-verify, or with console access to every control-plane node "
+                           "set tls_break_glass_access=console." % (
+                               ssh.get("passed", 0), ssh.get("total", len(cps)), first.get("name") or "no node",
+                               str(first.get("text") or "no answer")[:300]), code="break_glass")
         if local_backup:
             rep.passed("verified etcd backup from the last 24h: %s" % local_backup)
         elif node_facts and node_facts.get("backup"):
@@ -814,6 +772,46 @@ def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, no
                                " or on %s" % node if node_facts and "backup" in node_facts else ""))
         if node_facts and not node_facts.get("error"):
             rep.info("node OpenSSL %s (3.5+ can test ML-KEM)" % (node_facts.get("openssl") or "unknown"))
+
+    # ------------------------------------------------------------ image pulls
+    # A drain moves pods to other nodes. A pod whose image is not on its new
+    # node must pull it. When it cannot, it never starts, and its
+    # PodDisruptionBudget then stalls the drain of the next node.
+    if not hosted and topo != "SingleReplica":
+        draining = [s for s in ("2", "3", "4") if rep.status(s) not in ("DONE", "SKIP") and (s != "4" or reboot_pools)]
+        rep.section("Image pulls (steps that drain nodes)")
+        steps_text = "Step%s %s" % ("s" if len(draining) > 1 else "", ", ".join(draining))
+        if not draining:
+            rep.info("no open step drains a node")
+        else:
+            stuck = pods_failing_pulls(raw.get("pods_pending"))
+            if stuck:
+                reason = ("%d pod%s cannot pull an image now: %s%s. A drain moves pods to other nodes, where they "
+                          "may have to pull their image. A pod that cannot start can stall the drain. Fix the "
+                          "pulls first, or accept." % (
+                              len(stuck), "" if len(stuck) == 1 else "s", ", ".join(stuck[:5]),
+                              " (and %d more)" % (len(stuck) - 5) if len(stuck) > 5 else ""))
+                for s in draining:
+                    rep.set_status(s, "RISK", reason, show=False)
+                rep.line("RISK", "%s: %s" % (steps_text, reason))
+            else:
+                rep.passed("no pending pod is failing to pull its image")
+            if not params.get("image_pull_check", True):
+                rep.warn("pull test from a node: skipped (tls_image_pull_check=false)")
+            elif not node_checks or node is None or not node_facts or node_facts.get("error") \
+                    or node_facts.get("pull") is None:
+                rep.warn("pull test from a node: did not run. Whether a node can reach the image registry is not "
+                         "known.")
+            elif node_facts["pull"]:
+                rep.passed("%s reached the registry of the release image" % node)
+            else:
+                reason = ("%s could not reach the registry of the release image (%s). A drain moves pods to other "
+                          "nodes; a pod that cannot pull its image there does not start, and can stall the drain. "
+                          "Fix image pulls on the nodes first. If the nodes are not meant to reach that registry, "
+                          "set tls_image_pull_check=false." % (node, node_facts.get("pull_error") or "no error text"))
+                for s in draining:
+                    rep.set_status(s, "BLOCK", reason, code="image_pull", show=False)
+                rep.line("BLOCK", "%s: %s" % (steps_text, reason))
 
     # ------------------------------------------------- ownership and dry run
     rep.section("Field ownership and server-side dry run")
@@ -854,10 +852,11 @@ def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, no
         rep.info("not run yet")
 
     return _result(rep, params, patch_kc, step_pools, cluster, node, reboot_pools, requests, dry_runs,
-                   probe_host=probe_host)
+                   probe_host=probe_host, break_glass=break_glass)
 
 
-def _result(rep, params, patch_kc, step_pools, cluster, node, reboot_pools, requests, dry_runs, probe_host=None):
+def _result(rep, params, patch_kc, step_pools, cluster, node, reboot_pools, requests, dry_runs, probe_host=None,
+            break_glass="unchecked"):
     if rep.failed:
         for s in STEPS:
             rep.set_status(s, "BLOCK", "the preflight has FAIL items", show=False)
@@ -879,6 +878,7 @@ def _result(rep, params, patch_kc, step_pools, cluster, node, reboot_pools, requ
         "cluster": cluster,
         "node": node,
         "probe_host": probe_host,
+        "break_glass": break_glass,
         "dry_runs": requests,
         "lines": lines,
     }
@@ -886,10 +886,17 @@ def _result(rep, params, patch_kc, step_pools, cluster, node, reboot_pools, requ
 
 def preflight_requests(raw, params):
     """What the role must ask the cluster before the final preflight():
-    the control-plane node and image for the node check, and the dry runs."""
+    the control-plane node and image for the node check, the dry runs,
+    whether Step 4 is still open (ssh: its break-glass access needs a check),
+    and the release image for the pull test ("" when it is not run)."""
     first = preflight(raw, params)
+    cluster = first["cluster"]
+    ssh = bool(cluster.get("control_plane_nodes")) and cluster.get("topology") != "External" and \
+        first["steps"]["4"]["status"] not in ("DONE", "SKIP")
+    pull = cluster.get("topology") not in ("External", "SingleReplica") and params.get("image_pull_check", True)
     return {"node": first["node"], "image": etcd_backup.tools_image(_one(raw, "tools")),
-            "dry_runs": first["dry_runs"], "cluster": first["cluster"]}
+            "dry_runs": first["dry_runs"], "cluster": cluster, "ssh": ssh,
+            "release_image": release_image(_one(raw, "clusterversion")) if pull else ""}
 
 
 def dry_run_answers(apply_results, patch_results):
@@ -900,3 +907,454 @@ def dry_run_answers(apply_results, patch_results):
         answers.append({"step": str(_get(r, "item", "step")), "ok": not failed,
                         "msg": "" if not failed else str(r.get("msg") or "no result returned")})
     return answers
+
+
+# ------------------------------------------------------------------ apply
+ADDR_RE = re.compile(r"^(?:[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\]):[0-9]{1,5}$")
+HYBRID_GROUPS = ("X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024")
+UNREACHABLE_RE = re.compile(r"refused|Name or service not known|resolve|No route|unreachable|timed out|connect:errno", re.I)
+IMPACT = {
+    "1": ["Router pods for {ic} redeploy. Clients of edge and re-encrypt routes need TLS 1.3."],
+    "2": ["Pools {pools}: every node is drained and rebooted, one at a time (single-node: rebooted without a "
+          "drain; the whole cluster is down meanwhile)."],
+    "4": ["kube-apiserver, kube-controller-manager, kube-scheduler, openshift-apiserver, OAuth and etcd roll out.",
+          "Then every pool the preflight lists under Step 4 is drained and rebooted, one node at a time "
+          "(single-node: one reboot).",
+          "Every client of the API and OAuth needs TLS 1.3. On a single-node cluster the API is unavailable "
+          "for periods."],
+}
+IMPACT["3"] = IMPACT["2"]
+
+
+def step_object(step, params, patch_existing=""):
+    """Which object a step changes: {api_version, kind, name, namespace}."""
+    definition = step_definition(step, params)
+    return {"api_version": definition["apiVersion"], "kind": definition["kind"],
+            "name": patch_existing or definition["metadata"]["name"],
+            "namespace": definition["metadata"].get("namespace")}
+
+
+def _label(obj):
+    return "%s %s" % (obj["kind"], obj["name"])
+
+
+def gate(step, pf, accept_risks=False, take_ownership=False, patch_existing=""):
+    """Whether a step may be applied, from the preflight result.
+    action: nothing (already done), refuse, or apply. mode: ssa or patch."""
+    step = str(step)
+    if step not in STEPS:
+        raise ValueError("tls_step must be 1, 2, 3 or 4 (got %s)" % step)
+    st = pf["steps"][step]
+    status = st["status"]
+    blocks = [r for r in st["reasons"] if r["level"] == "BLOCK"]
+    risks = [r["text"] for r in st["reasons"] if r["level"] == "RISK"]
+    expected = (pf.get("patch_kc") or {}).get(step) or ""
+    out = {"step": step, "status": status, "action": "refuse", "mode": "ssa",
+           "lines": ["== Step %s: %s ==" % (step, status)]}
+    lines = out["lines"]
+
+    def reasons():
+        return ["  %s: %s" % (r["level"], r["text"]) for r in st["reasons"]]
+
+    if pf.get("fail") or not pf.get("complete"):
+        lines.append("The preflight did not pass. No step may run.")
+        return out
+    if status in ("DONE", "SKIP"):
+        out["action"] = "nothing"
+        lines.append("Step %s is %s. Nothing to do." % (step, status))
+        return out
+    if step == "4" and pf.get("break_glass") not in ("ssh", "console"):
+        lines.append("Step 4 will not run without break-glass access: a way to a control-plane node when the API "
+                     "does not answer.")
+        lines.extend(["  BLOCK: %s" % r["text"] for r in blocks if r["code"] == "break_glass"] or
+                     ["  BLOCK: SSH from here to the control-plane nodes was not checked."])
+        return out
+    if status in ("READY", "RISK"):
+        if patch_existing:
+            lines.append("tls_patch_existing is only for a step the preflight blocks because of an existing "
+                         "KubeletConfig.")
+            return out
+        if take_ownership:
+            lines.append("tls_take_ownership is only for a step the preflight blocks because of a field-manager "
+                         "conflict.")
+            return out
+    elif status == "BLOCK":
+        only = blocks[0]["code"] if len(blocks) == 1 else None
+        if only == "patch_existing" and patch_existing and patch_existing == expected and not take_ownership:
+            out["mode"] = "patch"
+            lines.append("Blocked only by existing KubeletConfig %s: adding the profile to it." % patch_existing)
+        elif only == "ownership" and take_ownership and not patch_existing:
+            lines.append("Blocked only by field ownership: taking the field over (tls_take_ownership).")
+        else:
+            lines.append("Step %s is blocked:" % step)
+            lines.extend(reasons())
+            if patch_existing and patch_existing != expected:
+                lines.append("(tls_patch_existing=%s does not match the KubeletConfig the preflight found: %s)" % (
+                    patch_existing, expected or "none"))
+            return out
+    else:
+        raise ValueError("unexpected preflight status '%s'" % status)
+    if risks:
+        if not accept_risks:
+            lines.append("Step %s has RISK items. Check each one, then run again with tls_accept_risks=true:" % step)
+            lines.extend("  RISK: %s" % r for r in risks)
+            return out
+        lines.append("Accepted risks:")
+        lines.extend("  RISK: %s" % r for r in risks)
+    out["action"] = "apply"
+    lines.append("Step %s may run." % step)
+    return out
+
+
+def change_plan(step, pf, gate_result, params, current, pools, kubeapiserver=None, ingresscontroller=None,
+                patch_existing=""):
+    """What applying a step does, and everything needed to undo it and to
+    wait for it. current: the object as it is now ([] or [object])."""
+    step = str(step)
+    mode = gate_result["mode"]
+    obj = step_object(step, params, patch_existing if mode == "patch" else "")
+    existing = current[0] if current else None
+    previous = profile_of(existing) if existing else None
+    problems = []
+    if existing is None and (step in ("1", "4") or mode == "patch"):
+        problems.append("%s does not exist" % _label(obj))
+    by_name = {_name(p): p for p in pools or []}
+    step_pools = list((pf.get("pools") or {}).get(step) or [])
+    with_machines, machines, rendered = [], 0, {}
+    try:
+        for name in step_pools:
+            count = pool_machines(by_name.get(name))
+            if count > 0:
+                with_machines.append(name)
+        if step in ("2", "3") and not with_machines:
+            problems.append("no pool with machines to update (preflight pools: %s). Refusing to run."
+                            % (", ".join(step_pools) or "none"))
+        reboot = [p for p in (pf.get("reboot_pools") or []) if step == "4"]
+        for name in with_machines + reboot:
+            if not pool_rendered(by_name.get(name)):
+                raise ReadError("pool %s has no rendered config" % name)
+            rendered[name] = pool_rendered(by_name[name])
+        machines = sum(pool_machines(p) for p in (by_name.values() if step == "4" else
+                                                  [by_name[n] for n in with_machines]))
+    except ReadError as exc:
+        problems.append("could not read the pools: %s" % exc)
+        reboot = []
+    kas_revision = _get(kubeapiserver, "status", "latestAvailableRevision")
+    if step == "4" and not is_num(kas_revision):
+        problems.append("could not read the kube-apiserver revision")
+
+    lines = ["== Change =="]
+    if mode == "patch":
+        lines.append("Add tlsSecurityProfile Modern to existing %s (pools: %s)." % (_label(obj), ", ".join(step_pools)))
+    elif existing is None:
+        lines.append("Create %s with tlsSecurityProfile Modern for pool %s." % (_label(obj), step_pool(step, params)))
+    else:
+        lines.append("Set tlsSecurityProfile Modern on %s. No other field changes." % _label(obj))
+    lines.append("Current value: %s" % (previous if previous else "unset"))
+    lines.append("== Impact ==")
+    lines.extend(t.format(ic=params["ingress_controller"], pools=", ".join(with_machines)) for t in IMPACT[step])
+    if step == "4" and reboot:
+        lines.append("Pools that will reboot: %s" % ", ".join(reboot))
+    lines.append("Undo: just tls-%s-rollback   (API unreachable: docs/BREAK-GLASS.md)" % STEP_NAMES[step])
+    return {
+        "step": step, "mode": mode, "object": obj, "existed": existing is not None, "prev_profile": previous,
+        "definition": step_definition(step, params), "patch": profile_patch(dict(MODERN)),
+        "pools": with_machines, "reboot_pools": reboot, "rendered_before": rendered, "machines": machines,
+        "kas_revision_before": int(kas_revision) if is_num(kas_revision) else 0,
+        "prev_ingress_min": _get(ingresscontroller, "status", "tlsProfile", "minTLSVersion") if step == "1" else None,
+        "prev_kas_min": (_get(kubeapiserver, "spec", "observedConfig", "servingInfo", "minTLSVersion")
+                         if step == "4" else None),
+        "problems": problems, "lines": lines,
+    }
+
+
+def backup_state(change, cluster_id, time):
+    """What rollback needs, saved before the change."""
+    return {"version": 1, "step": change["step"], "mode": change["mode"], "cluster_id": cluster_id, "time": time,
+            "object": change["object"], "existed": change["existed"], "prev_profile": change["prev_profile"],
+            "pools": change["pools"], "reboot_pools": change["reboot_pools"],
+            "prev_ingress_min": change["prev_ingress_min"], "prev_kas_min": change["prev_kas_min"]}
+
+
+def object_unchanged(change, current):
+    """After a failed request: True when the object is exactly as it was."""
+    existing = current[0] if current else None
+    if (existing is not None) != change["existed"]:
+        return False
+    return existing is None or profile_of(existing) == change["prev_profile"]
+
+
+def wait_seconds(kind, machines, override_minutes=0):
+    """Time limit of a wait. kind: pool (60 min + 20 per machine) or
+    control_plane (90 min + 20 per machine). override_minutes > 0 replaces it."""
+    if int(override_minutes or 0) > 0:
+        return int(override_minutes) * 60
+    return ({"pool": 60, "control_plane": 90}[kind] + 20 * int(machines)) * 60
+
+
+# ------------------------------------------------------------------ rollback
+def latest_backup(backups, step, cluster_id):
+    """Folder of the newest applied backup of a step for this cluster, else None.
+    backups: [{"path", "state", "applied"}]."""
+    hits = [b for b in backups or []
+            if b.get("applied") and str(_get(b, "state", "step")) == str(step)
+            and cluster_id and _get(b, "state", "cluster_id") == cluster_id]
+    return sorted(hits, key=lambda b: b["path"])[-1]["path"] if hits else None
+
+
+def rollback_plan(step, state, cluster_id, current, applied=True, pods_pending=()):
+    """What restoring a backup does. action: nothing, patch or delete.
+
+    pods_pending: the cluster's Pending pods, or None when they could not be
+    read. A rollback of steps 2 to 4 drains nodes, so pods that cannot pull
+    an image are named as a WARNING. A rollback is never refused for it."""
+    step = str(step)
+    problems, lines = [], []
+    obj = state.get("object") or {}
+    if state.get("version") != 1 or not obj.get("kind") or not obj.get("name"):
+        problems.append("the backup is not one this version wrote")
+        return {"action": "nothing", "problems": problems, "lines": lines, "object": obj, "pools": []}
+    if str(state.get("step")) != step:
+        problems.append("the backup is for step %s, not %s" % (state.get("step"), step))
+    if not cluster_id or state.get("cluster_id") != cluster_id:
+        problems.append("the backup is from cluster %s; you are logged in to %s" % (state.get("cluster_id"), cluster_id))
+    if not applied:
+        lines.append("WARNING: this backup is not marked applied: the apply never changed the cluster with it.")
+    existing = current[0] if current else None
+    previous = state.get("prev_profile") or None
+    action, patch = "nothing", None
+    if step in ("2", "3") and state.get("mode") == "ssa" and not state.get("existed"):
+        if existing is not None:
+            action = "delete"
+            lines.append("Delete %s (created by the apply)." % _label(obj))
+    elif existing is None:
+        problems.append("%s not found" % _label(obj))
+    elif profile_of(existing) != previous:
+        action, patch = "patch", profile_patch(previous)
+        lines.append("%s: tlsSecurityProfile %s -> %s" % (_label(obj), profile_of(existing) or "unset",
+                                                          previous or "unset (removed)"))
+    pools = list(state.get("pools") or [])
+    if action != "nothing" and step in ("2", "3") and not pools:
+        problems.append("the backup lists no pools to wait for: refusing to roll back blind. Use the manual "
+                        "rollback in docs/TLS.md.")
+    if action == "nothing" and not problems:
+        lines.append("Already at the backed-up state. Nothing to do.")
+    elif action != "nothing":
+        lines.append({"1": "Router pods redeploy.",
+                      "4": "The control plane rolls out again, then every node is drained and rebooted, one at a "
+                           "time (single-node: one reboot)."}.get(
+            step, "Pools %s roll out again: every node is drained and rebooted, one at a time (single-node: "
+                  "rebooted without a drain; the whole cluster is down meanwhile)." % ", ".join(pools)))
+        if step in ("2", "3", "4"):
+            if pods_pending is None:
+                lines.append("WARNING: could not check whether pods can pull images. This rollback drains nodes: a "
+                             "pod that moves and cannot pull its image does not start, and can stall the drain.")
+            else:
+                stuck = pods_failing_pulls(pods_pending)
+                if stuck:
+                    lines.append("WARNING: %d pod%s cannot pull an image now: %s%s. This rollback drains nodes: a "
+                                 "pod that moves and cannot pull its image does not start, and can stall the "
+                                 "drain. The rollback is not refused." % (
+                                     len(stuck), "" if len(stuck) == 1 else "s", ", ".join(stuck[:5]),
+                                     " (and %d more)" % (len(stuck) - 5) if len(stuck) > 5 else ""))
+    return {"action": action, "patch": patch, "object": obj, "pools": pools, "previous": previous,
+            "prev_ingress_min": state.get("prev_ingress_min"), "prev_kas_min": state.get("prev_kas_min"),
+            "problems": problems, "lines": lines}
+
+
+def rollback_check(plan, current):
+    """None when the object is back at the backed-up state, else the reason."""
+    existing = current[0] if current else None
+    if plan["action"] == "delete":
+        return None if existing is None else "%s still exists" % _label(plan["object"])
+    if existing is None:
+        return "%s not found" % _label(plan["object"])
+    if profile_of(existing) != plan["previous"]:
+        return "profile is %s, expected %s" % (profile_of(existing) or "unset", plan["previous"] or "unset")
+    return None
+
+
+def break_glass_text(previous, source):
+    """The node-level restore of the APIServer TLS profile, for when the API
+    is unreachable through normal access."""
+    patch = json.dumps(profile_patch(previous or None), separators=(",", ":"))
+    return [
+        "Break-glass restore of the APIServer TLS profile",
+        "Source: %s" % source,
+        "Restores: %s" % (json.dumps(previous, separators=(",", ":")) if previous
+                          else "unset (field removed: platform default Intermediate)"),
+        "",
+        "Run on a control-plane node (SSH as core, or the platform console):",
+        "",
+        "  sudo -i",
+        "  export KUBECONFIG=%s" % RECOVERY_KUBECONFIG,
+        "  oc patch apiserver cluster --type=json -p '%s'" % patch,
+        "  oc get co kube-apiserver -w",
+        "",
+        "See docs/BREAK-GLASS.md.",
+    ]
+
+
+# ------------------------------------------------------------------ handshakes
+def handshake_command(addr):
+    """The exec command that tries TLS 1.2 against addr from a node, then
+    looks for a post-quantum hybrid group over TLS 1.3. One string;
+    kubernetes.core.k8s_exec splits it like a shell."""
+    if not isinstance(addr, str) or not ADDR_RE.match(addr):
+        raise ValueError("not a host:port address: %s" % addr)
+    script = ('o=$(timeout 10 openssl s_client -connect {a} -tls1_2 </dev/null 2>&1); rc=$?; echo "$o" | tail -c 6000; '
+              'echo; echo "RC=$rc"; hy=untested; '
+              'if openssl list -kem-algorithms 2>/dev/null | grep -qi mlkem; then hy=-; for g in {groups}; do '
+              'if timeout 10 openssl s_client -connect {a} -tls1_3 -groups $g </dev/null 2>&1 '
+              '| grep -q "Negotiated TLS1.3 group: $g"; then hy=$g; break; fi; done; fi; echo "HYBRID=$hy"'
+              ).format(a=addr, groups=" ".join(HYBRID_GROUPS))
+    return "chroot /host sh -c '%s'" % script
+
+
+def classify_tls12(output):
+    """accepted: a TLS 1.2 session was negotiated. rejected: the server
+    answered with a protocol_version alert. unreachable: no TCP or DNS path.
+    unknown: anything else (counts as a failure)."""
+    text = output or ""
+    rcs = re.findall(r"^RC=(\d+)$", text, re.M)
+    if rcs and rcs[-1] == "124":
+        return "unreachable"
+    if "Cipher is " in text and "Cipher is (NONE)" not in text:
+        return "accepted"
+    if re.search(r"alert protocol version", text, re.I):
+        return "rejected"
+    if UNREACHABLE_RE.search(text):
+        return "unreachable"
+    return "unknown"
+
+
+def hybrid_group(output):
+    found = re.findall(r"^HYBRID=(\S+)$", output or "", re.M)
+    return found[-1] if found else "untested"
+
+
+def pool_node(nodes, pool):
+    """A node of the pool: its current rendered config is exactly
+    rendered-<pool>-<hash>. (Role labels are not reliable: a single-node
+    cluster's node has the worker label but belongs to the master pool.)"""
+    pattern = re.compile(r"^rendered-%s-[0-9a-f]+$" % re.escape(pool))
+    for n in sorted(nodes or [], key=lambda x: _name(x) or ""):
+        current = (_get(n, "metadata", "annotations") or {}).get("machineconfiguration.openshift.io/currentConfig") or ""
+        if pattern.match(current):
+            return n
+    return None
+
+
+def node_addr(node, port):
+    for a in _get(node, "status", "addresses") or []:
+        if a.get("type") == "InternalIP" and a.get("address"):
+            ip = a["address"]
+            return "%s:%d" % ("[%s]" % ip if ":" in ip else ip, port)
+    return None
+
+
+def test_node(nodes):
+    """Name of the control-plane node to test from: the first Ready one,
+    uncordoned if possible. None if there is none."""
+    ready = [n for n in etcd_backup.control_plane_nodes(nodes) if n["ready"]]
+    return ([n for n in ready if n["schedulable"]] or ready)[0]["name"] if ready else None
+
+
+def _target(name, addr, step):
+    return {"name": name, "addr": addr, "step": str(step)}
+
+
+def step_targets(step, nodes, pools, infrastructure, probe_host):
+    """Where to test that a step took effect."""
+    step = str(step)
+    if step == "1":
+        return [_target("ingress", "%s:443" % probe_host, 1)] if probe_host else []
+    if step in ("2", "3"):
+        out = []
+        for pool in pools:
+            addr = node_addr(pool_node(nodes, pool), 10250)
+            if addr:
+                out.append(_target("kubelet-%s" % pool, addr, step))
+        return out
+    api = (_get(infrastructure, "status", "apiServerInternalURI") or "").replace("https://", "", 1).rstrip("/")
+    return [_target("api", api, 4)] if api else []
+
+
+def step_name(step):
+    step = str(step)
+    if step not in STEPS:
+        raise ValueError("tls_step must be 1, 2, 3 or 4 (got %s)" % step)
+    return STEP_NAMES[step]
+
+
+def verify_targets(raw, params, oauth_host=None, step=None):
+    """Every surface the steps change, for a full check. With step: only
+    the surfaces of that step."""
+    targets = _all_targets(raw, params, oauth_host)
+    if step in (None, ""):
+        return targets
+    step_name(step)
+    return [t for t in targets if t["step"] == str(step)]
+
+
+def _all_targets(raw, params, oauth_host=None):
+    nodes = raw.get("nodes") or []
+    infra = (raw.get("infrastructure") or [None])[0]
+    hosted = _get(infra, "status", "controlPlaneTopology") == "External"
+    targets = step_targets(1, nodes, [], infra, ingress_probe_host(raw.get("routes"), params["ingress_controller"]))
+    targets += step_targets(2, nodes, [params["worker_pool"]], infra, None)
+    if hosted:
+        return targets
+    cp = pool_node(nodes, params["control_plane_pool"])
+    if cp is None:
+        ready = [n for n in etcd_backup.control_plane_nodes(nodes) if n["ready"]]
+        cp = next((n for n in nodes if ready and _name(n) == ready[0]["name"]), None)
+    kubelet = node_addr(cp, 10250)
+    if kubelet:
+        targets.append(_target("kubelet-%s" % params["control_plane_pool"], kubelet, 3))
+    targets += step_targets(4, nodes, [], infra, None)
+    if oauth_host:
+        targets.append(_target("oauth", "%s:443" % oauth_host, 4))
+    for name, port in (("etcd", 2379), ("kube-controller-manager", 10257), ("kube-scheduler", 10259)):
+        addr = node_addr(cp, port)
+        if addr:
+            targets.append(_target(name, addr, 4))
+    return targets
+
+
+def route_host(routes, namespace, name):
+    """spec.host, or the admitted host in status. None if there is no such route."""
+    for r in routes or []:
+        if (_get(r, "metadata", "namespace"), _name(r)) == (namespace, name):
+            return _get(r, "spec", "host") or next(
+                (i.get("host") for i in _get(r, "status", "ingress") or [] if i.get("host")), None)
+    return None
+
+
+def handshake_results(exec_results):
+    """Rows from the registered exec loop, each item a target."""
+    rows = []
+    for r in exec_results or []:
+        target = r.get("item") or {}
+        out = "%s\n%s" % (r.get("stdout") or "", r.get("stderr") or "")
+        failed = bool(r.get("failed")) or "stdout" not in r
+        tls12 = "unknown" if failed else classify_tls12(out)
+        hybrid = hybrid_group(out)
+        if tls12 == "rejected":
+            result = ("READY (TLS 1.3 only, PQ hybrid)" if hybrid in HYBRID_GROUPS
+                      else "TLS 1.3 only, PQ hybrid not tested (node OpenSSL has no ML-KEM)" if hybrid == "untested"
+                      else "TLS 1.3 only, no PQ hybrid yet")
+        else:
+            result = {"accepted": "ACTION: TLS 1.2 still accepted", "unreachable": "UNREACHABLE"}.get(
+                tls12, "UNKNOWN: unexpected handshake result")
+        rows.append({"name": target.get("name"), "addr": target.get("addr"), "step": target.get("step"),
+                     "tls12": tls12, "hybrid": hybrid if hybrid in HYBRID_GROUPS else "-", "result": result})
+    return rows
+
+
+def handshake_report(rows):
+    """{ok, lines}: ok only when every endpoint answered and rejected TLS 1.2."""
+    lines = ["%-24s %-5s %-11s %-20s %s" % ("ENDPOINT", "STEP", "TLS1.2", "HYBRID", "RESULT")]
+    lines.extend("%-24s %-5s %-11s %-20s %s" % (r["name"], r["step"], r["tls12"], r["hybrid"], r["result"])
+                 for r in rows)
+    return {"ok": bool(rows) and all(r["tls12"] == "rejected" for r in rows), "lines": lines, "rows": rows}

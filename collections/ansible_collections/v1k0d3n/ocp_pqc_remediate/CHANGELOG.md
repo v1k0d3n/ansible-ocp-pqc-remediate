@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.3.0
+
+Apply, verify and rollback of the TLS 1.3 change, ported from
+ocp-pqc-upgrades.
+
+- One `just` command for each step and action:
+  `tls-<ingress|kubelet-worker|kubelet-master|api>-<dry-run|apply|verify|rollback>`.
+- `tls_apply.yml` (`just tls-ingress-apply`, `just tls-ingress-dry-run`): runs
+  the preflight, shows the change, tries it with a server-side dry run, asks
+  for a typed confirmation, saves the exact previous state, applies only the
+  TLS profile field, waits for the rollout with a time limit, and tests real
+  TLS handshakes. A failure stops and prints the rollback command. Nothing
+  rolls back by itself.
+- `tls_rollback.yml` (`just tls-ingress-rollback`): restores the saved state.
+  A profile that was unset is removed, one that was set gets its exact value
+  back, a KubeletConfig the apply created is deleted. Refuses a backup from
+  another cluster or another step.
+- `tls_verify.yml` (`just tls-verify`, `just tls-ingress-verify`): TLS 1.2
+  and post-quantum hybrid handshakes against every surface the steps change,
+  or the surfaces of one step.
+- `tls_break_glass.yml` (`just tls-api-break-glass`): prints the node-level
+  restore of the control-plane profile. Needs no API access with a backup.
+- `ssh_check` role and `ssh_verify.yml` (`just ssh-verify`): checks SSH as
+  `core` to every control-plane node and the recovery kubeconfig on it, the
+  access a break-glass restore needs. `ssh_check_key` picks the key file.
+- The preflight runs that SSH check for Step 4 and blocks the step when it
+  fails. `tls_accept_risks` does not override it. With console access to
+  the nodes instead: `tls_break_glass_access=console`.
+- The preflight checks image pulls before a step that drains nodes (2, 3
+  and 4): one control-plane node asks the registry for the release image,
+  and pending pods that cannot pull are listed. A node that cannot reach
+  the registry is a `BLOCK`; pods that cannot pull are a `RISK`. Found on a
+  live cluster: its nodes could not resolve the registry, the drained pods
+  never started elsewhere, and the drain of the next node stalled. Skip the
+  node test with `tls_image_pull_check=false`. The `tls` access profile now
+  also needs to list pods. A rollback of steps 2 to 4 names such pods as a
+  warning and is never refused for it.
+- `tls_rollout` module: one read-only check of a rollout, for the waits. An
+  unreachable API counts as "still running", not as a failure.
+- `tls_patch_existing` and `tls_take_ownership` now work: add the profile
+  to an existing KubeletConfig, or take over a field another manager set.
+- New over the original: one playbook run instead of a dry-run and a second
+  call; `tls_confirm` for runs without a terminal; `tls_ignore_operators`
+  also applies to the final stability wait.
+
 ## 0.2.1
 
 - The preflight kept a check result under the name `tls_backup_dir`. A role

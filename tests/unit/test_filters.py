@@ -15,7 +15,11 @@ def test_filters_are_registered():
              | set(tls.FilterModule().filters()))
     assert names == {"etcd_backup_plan", "etcd_backup_space", "etcd_backup_sums", "etcd_backup_command",
                      "access_check_line", "tls_machineconfig_names", "tls_raw", "tls_preflight_requests",
-                     "tls_preflight", "tls_node_facts", "tls_recent_backup", "tls_dry_run_answers"}
+                     "tls_preflight", "tls_node_facts", "tls_recent_backup", "tls_dry_run_answers", "tls_gate",
+                     "tls_change", "tls_step_object", "tls_backup_state", "tls_object_unchanged", "tls_wait_seconds",
+                     "tls_saved_backups", "tls_latest_backup", "tls_rollback_plan", "tls_rollback_check",
+                     "tls_break_glass", "tls_handshake_command", "tls_step_targets", "tls_verify_targets",
+                     "tls_handshake_report", "tls_test_node", "tls_tools_image", "tls_step_name"}
 
 
 def test_space_filter_reads_node_output():
@@ -70,6 +74,9 @@ def test_tls_raw_refuses_a_failed_read():
 def test_tls_preflight_filter_treats_empty_values_as_absent():
     out = TLS["tls_preflight"](tls_raw(), PARAMS, {}, [], "", False)
     assert out["complete"] and "not checked (tls_node_checks=false)" in "\n".join(out["lines"])
+    assert out["break_glass"] == "unchecked"
+    assert TLS["tls_preflight"](tls_raw(), PARAMS, {}, [], "", False, {})["break_glass"] == "unchecked"
+    assert TLS["tls_preflight"](tls_raw(), PARAMS, {}, [], "", False, {"ok": True, "total": 3})["break_glass"] == "ssh"
 
 
 def test_tls_recent_backup_filter_reads_slurped_metadata():
@@ -79,3 +86,27 @@ def test_tls_recent_backup_filter_reads_slurped_metadata():
     files = ["/b/20261223T020000Z/backup.json", "/b/20261223T020000Z/snapshot_1.db"]
     assert TLS["tls_recent_backup"](slurped, files, CLUSTER_ID, 1798000000) == "/b/20261223T020000Z"
     assert TLS["tls_recent_backup"](slurped, [], CLUSTER_ID, 1798000000) is None
+
+
+def test_tls_saved_backups_filter_pairs_states_with_applied_markers():
+    def slurped(path, content):
+        return {"source": path, "content": base64.b64encode(content)}
+    state = json.dumps({"step": "1", "cluster_id": CLUSTER_ID}).encode()
+    out = TLS["tls_saved_backups"]([slurped("/t/a-step1/state.json", state), slurped("/t/b-step1/state.json", state),
+                                    slurped("/t/c-step1/state.json", b"{broken"), slurped("/t/d-step1/state.json", b"[]")],
+                                   ["/t/a-step1/applied"])
+    assert [(b["path"], b["applied"]) for b in out] == [("/t/a-step1", True), ("/t/b-step1", False)]
+    assert TLS["tls_latest_backup"](out, "1", CLUSTER_ID) == "/t/a-step1"
+
+
+def test_tls_change_filter_reads_the_registered_loop():
+    pf = TLS["tls_preflight"](tls_raw(), PARAMS, {"recovery": True, "backup": True, "openssl": "3.5.8"},
+                              [{"step": s, "ok": True, "msg": ""} for s in "1234"], "", True)
+    gate = TLS["tls_gate"](pf, 2)
+    reads = [read("target", []), read("pools", tls_raw()["pools"]), read("kubeapiserver", tls_raw()["kubeapiserver"]),
+             read("ingresscontroller", tls_raw()["ingresscontrollers"])]
+    change = TLS["tls_change"](pf, gate, PARAMS, reads, "")
+    assert change["pools"] == ["worker"] and change["problems"] == []
+    with pytest.raises(AnsibleFilterError, match="the read of pools failed"):
+        TLS["tls_change"](pf, gate, PARAMS, [read("target", []), read("pools", [], failed=True)], "")
+    assert TLS["tls_wait_seconds"](2, "pool", 0) == 6000 and TLS["tls_test_node"]([]) == ""

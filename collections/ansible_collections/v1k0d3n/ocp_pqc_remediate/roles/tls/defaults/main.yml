@@ -1,6 +1,42 @@
 ---
-# What to do: preflight (read-only checks).
+# What to do: preflight (read-only checks), apply (one step), rollback (one
+# step), verify (TLS handshakes against every changed surface) or
+# break_glass (print the node-level restore of the control-plane profile).
 tls_action: preflight
+
+# The step to apply or roll back: 1 ingress, 2 kubelet on the compute pool,
+# 3 kubelet on the control-plane pool, 4 control plane.
+tls_step: ""
+
+# Show the change and try it with a server-side dry run. No backup, no change.
+tls_dry_run: false
+
+# Skip the typed confirmation. Needed where there is no terminal (AAP).
+tls_confirm: false
+
+# Apply a step whose preflight status is RISK. Check every RISK line first.
+tls_accept_risks: false
+
+# Take over a TLS profile set by another field manager. Only when the
+# preflight reports that conflict, and nothing will set it back.
+tls_take_ownership: false
+
+# Steps 2 and 3: add the profile to this existing KubeletConfig. Only the
+# one the preflight names.
+tls_patch_existing: ""
+
+# Where each apply saves the state its rollback restores (git-ignored).
+tls_backup_dir: "{{ playbook_dir }}/tls-backups"
+
+# Rollback and break_glass: the backup folder to use. Empty: the newest
+# applied backup of that step for this cluster.
+tls_backup: ""
+
+# Time limits, in minutes. 0 for the pool and control-plane limits means
+# 60 (pool) or 90 (control plane) plus 20 for each machine.
+tls_wait_ingress_minutes: 30
+tls_wait_pool_minutes: 0
+tls_wait_control_plane_minutes: 0
 
 # IngressController to move to TLS 1.3 (namespace openshift-ingress-operator).
 tls_ingress_controller: default
@@ -17,6 +53,21 @@ tls_control_plane_pool: master
 # removes it. false: nothing is created, and Step 4 reports the unchecked
 # items as RISK.
 tls_node_checks: true
+
+# Step 4: how you reach a control-plane node when the API does not answer.
+# ssh: checked from here on every control-plane node (as just ssh-verify);
+# Step 4 is blocked when it fails. console: you state that you can log in on
+# the console of every control-plane node; nothing is checked and Step 4
+# reports it as a RISK.
+tls_break_glass_access: ssh
+
+# Before a step that drains nodes, ask the image registry for the release
+# image from one control-plane node (part of the node checks; no image is
+# downloaded). A node that cannot reach the registry blocks steps 2, 3 and
+# 4: a drained pod that has to pull its image on another node would not
+# start. false: skip the test, for nodes that are not meant to reach that
+# registry.
+tls_image_pull_check: true
 
 # ClusterOperators whose state is not held against the cluster, for example
 # insights on a cluster with no route to Red Hat. Each one is listed as a

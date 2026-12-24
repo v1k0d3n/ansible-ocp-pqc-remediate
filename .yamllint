@@ -4,6 +4,8 @@ ignore: |
   .venv/
   .ansible/
   reports/
+  backups/
+  tls-backups/
 rules:
   line-length: {max: 200}
   truthy: {allowed-values: ["true", "false"], check-keys: false}

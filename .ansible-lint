@@ -4,6 +4,7 @@ exclude_paths:
   - .venv/
   - .ansible/
   - backups/
+  - tls-backups/
   - .github/
   - tests/
 offline: true

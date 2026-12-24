@@ -1,0 +1,109 @@
+---
+- name: Read the current state (read-only)
+  kubernetes.core.k8s_info:
+    api_version: "{{ item.api_version }}"
+    kind: "{{ item.kind }}"
+    name: "{{ item.name | default(omit) }}"
+    namespace: "{{ item.namespace | default(omit, true) }}"
+  loop:
+    - "{{ tls_step | v1k0d3n.ocp_pqc_remediate.tls_step_object(tls_params,
+      tls_patch_existing if tls_gate.mode == 'patch' else '') | combine({'key': 'target'}) }}"
+    - {key: pools, api_version: machineconfiguration.openshift.io/v1, kind: MachineConfigPool}
+    - {key: kubeapiserver, api_version: operator.openshift.io/v1, kind: KubeAPIServer, name: cluster}
+    - key: ingresscontroller
+      api_version: operator.openshift.io/v1
+      kind: IngressController
+      name: "{{ tls_ingress_controller }}"
+      namespace: openshift-ingress-operator
+  loop_control:
+    label: "{{ item.kind }}{{ '/' ~ item.name if item.name is defined else '' }}"
+  register: tls_now_reads
+
+- name: Plan the change
+  ansible.builtin.set_fact:
+    tls_change: "{{ tls_preflight | v1k0d3n.ocp_pqc_remediate.tls_change(tls_gate, tls_params, tls_now_reads.results,
+      tls_patch_existing) }}"
+    tls_now: "{{ dict(tls_now_reads.results | map(attribute='item.key') | zip(tls_now_reads.results | map(attribute='resources'))) }}"
+
+- name: Show the change
+  ansible.builtin.debug:
+    msg: "{{ tls_change.lines | join('\n') }}"
+
+- name: Stop when the change cannot be made
+  ansible.builtin.fail:
+    msg: "{{ tls_change.problems | join('; ') }}. Nothing was changed."
+  when: tls_change.problems | length > 0
+
+# The dry runs have a literal check_mode: they can never change the cluster.
+- name: Dry run of the change (server-side; changes nothing)
+  kubernetes.core.k8s:
+    state: present
+    apply: true
+    server_side_apply:
+      field_manager: "{{ tls_field_manager }}"
+      force_conflicts: "{{ tls_take_ownership | bool }}"
+    definition: "{{ tls_change.definition }}"
+  check_mode: true
+  changed_when: false
+  when: tls_change.mode == 'ssa'
+
+- name: Dry run of adding the profile to the existing KubeletConfig (server-side; changes nothing)
+  kubernetes.core.k8s_json_patch:
+    api_version: "{{ tls_change.object.api_version }}"
+    kind: "{{ tls_change.object.kind }}"
+    name: "{{ tls_change.object.name }}"
+    patch: "{{ tls_change.patch }}"
+  check_mode: true
+  changed_when: false
+  when: tls_change.mode == 'patch'
+
+- name: Say that the dry run passed
+  ansible.builtin.debug:
+    msg: Dry run OK. Nothing was changed and no backup was written.
+  when: tls_dry_run | bool
+
+- name: Change the cluster
+  when: not tls_dry_run | bool
+  block:
+    - name: Ask for confirmation
+      ansible.builtin.pause:
+        prompt: 'Type "apply step {{ tls_step }}" to change the cluster. Anything else stops'
+      register: tls_typed
+      when: not tls_confirm | bool
+
+    - name: Stop unless confirmed
+      ansible.builtin.assert:
+        that: tls_confirm | bool or tls_typed.user_input | default('') == 'apply step ' ~ tls_step
+        fail_msg: Not confirmed. Nothing was changed. (Where there is no terminal, set tls_confirm=true.)
+        quiet: true
+
+    # Time may have passed at the prompt: look again before the change.
+    - name: Read the object again (read-only)
+      kubernetes.core.k8s_info:
+        api_version: "{{ tls_change.object.api_version }}"
+        kind: "{{ tls_change.object.kind }}"
+        name: "{{ tls_change.object.name }}"
+        namespace: "{{ tls_change.object.namespace | default(omit, true) }}"
+      register: tls_recheck
+
+    - name: Check that the cluster is still stable (read-only)
+      v1k0d3n.ocp_pqc_remediate.tls_rollout:
+        check: stable
+        ignore_operators: "{{ tls_params.ignore_operators }}"
+      register: tls_recheck_stable
+
+    - name: Stop when something changed since the preflight
+      ansible.builtin.assert:
+        that:
+          - tls_change | v1k0d3n.ocp_pqc_remediate.tls_object_unchanged(tls_recheck.resources)
+          - tls_recheck_stable.settled
+        fail_msg: >-
+          The cluster changed since the preflight
+          ({{ tls_recheck_stable.detail | default('the object changed') }}). Nothing was changed. Run again.
+        quiet: true
+
+    - name: Save the current state
+      ansible.builtin.include_tasks: apply_backup.yml
+
+    - name: Apply, wait and verify
+      ansible.builtin.include_tasks: apply_run.yml

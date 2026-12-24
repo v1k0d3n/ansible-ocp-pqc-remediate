@@ -1,0 +1,42 @@
+---
+# One wait. Needs tls_wait_title, tls_wait_seconds, tls_wait_delay and
+# tls_wait_args (the tls_rollout check and its options).
+- name: Set the time limit
+  ansible.builtin.set_fact:
+    tls_wait_deadline: "{{ now().timestamp() | int + tls_wait_seconds | int }}"
+
+# The loop ends when the rollout settled, cannot finish, or the limit passed.
+- name: "Wait (a retry is one check, not a failure) for {{ tls_wait_title ~ ', at most ' ~ ((tls_wait_seconds | int / 60) | int) ~ ' minutes' }}"
+  v1k0d3n.ocp_pqc_remediate.tls_rollout:
+    check: "{{ tls_wait_args.check }}"
+    name: "{{ tls_wait_args.name | default(omit) }}"
+    want: "{{ tls_wait_args.want | default(omit) }}"
+    pool: "{{ tls_wait_args.pool | default(omit) }}"
+    previous: "{{ tls_wait_args.previous | default(omit) }}"
+    kubeletconfig: "{{ tls_wait_args.kubeletconfig | default(omit) }}"
+    pools: "{{ tls_wait_args.pools | default(omit) }}"
+    before: "{{ tls_wait_args.before | default(omit) }}"
+    hold_seconds: "{{ tls_wait_args.hold_seconds | default(omit) }}"
+    ignore_operators: "{{ tls_params.ignore_operators }}"
+  register: tls_wait
+  until: >-
+    tls_wait.settled | default(false) or tls_wait.stop | default(false)
+    or now().timestamp() | int >= tls_wait_deadline | int
+  retries: "{{ [1, (tls_wait_seconds | int / tls_wait_delay | int) | int] | max }}"
+  delay: "{{ tls_wait_delay }}"
+
+- name: Stop when the rollout cannot finish
+  ansible.builtin.fail:
+    msg: "{{ tls_wait_title }}: {{ tls_wait.detail | default(tls_wait.msg | default('no answer')) }}"
+  when: tls_wait.stop | default(false)
+
+- name: Stop when the time limit passed
+  ansible.builtin.fail:
+    msg: >-
+      Timed out after {{ (tls_wait_seconds | int / 60) | int }} minutes waiting for {{ tls_wait_title }}.
+      Last seen: {{ tls_wait.detail | default(tls_wait.msg | default('no answer')) }}
+  when: not tls_wait.settled | default(false)
+
+- name: Show what was seen
+  ansible.builtin.debug:
+    msg: "{{ tls_wait.detail }}"

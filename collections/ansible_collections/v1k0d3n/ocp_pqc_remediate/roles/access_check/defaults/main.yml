@@ -36,6 +36,7 @@ access_check_requirements:
     - {verb: get, group: apps, resource: deployments, namespace: openshift-ingress, why: Router replicas}
     - {verb: list, group: route.openshift.io, resource: routes, why: A route to test after the change}
     - {verb: list, group: policy, resource: poddisruptionbudgets, why: Budgets that would stall a drain}
+    - {verb: list, group: "", resource: pods, why: Pods that cannot pull their image}
     - {verb: get, group: config.openshift.io, resource: apiservers, why: Current control-plane TLS profile}
     - {verb: get, group: operator.openshift.io, resource: kubeapiservers, why: Control-plane rollout state}
     - {verb: get, group: operator.openshift.io, resource: etcds, why: Control-plane rollout state}

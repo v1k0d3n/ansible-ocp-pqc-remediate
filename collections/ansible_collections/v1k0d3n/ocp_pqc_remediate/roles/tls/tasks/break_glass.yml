@@ -1,0 +1,75 @@
+---
+# Prints the node-level restore of the APIServer TLS profile, for when the
+# API is unreachable through normal access. Changes nothing. With tls_backup
+# it needs no API access.
+- name: Print from a named backup (no API access)
+  when: tls_backup | length > 0
+  block:
+    - name: Read the backup
+      ansible.builtin.include_tasks: find_backup.yml
+      vars:
+        tls_find_step: "4"
+        tls_find_cluster: ""
+
+    - name: Stop unless it is a Step 4 backup
+      ansible.builtin.assert:
+        that: tls_backup_entry.state.step | default('') | string == '4'
+        fail_msg: "{{ tls_backup }} is not a Step 4 backup (steps 1 to 3 do not affect API access)."
+        quiet: true
+
+    - name: Keep the source
+      ansible.builtin.set_fact:
+        tls_break_glass_previous: "{{ tls_backup_entry.state.prev_profile }}"
+        tls_break_glass_source: "backup {{ tls_backup_entry.path }} (cluster {{ tls_backup_entry.state.cluster_id }}, taken {{ tls_backup_entry.state.time }})"
+
+- name: Print from the cluster
+  when: tls_backup | length == 0
+  block:
+    - name: Read the cluster (read-only)
+      kubernetes.core.k8s_info:
+        api_version: config.openshift.io/v1
+        kind: "{{ item }}"
+        name: "{{ 'version' if item == 'ClusterVersion' else 'cluster' }}"
+      loop: [ClusterVersion, APIServer]
+      register: tls_live
+
+    - name: Stop when the cluster cannot be read
+      ansible.builtin.assert:
+        that:
+          - tls_live.results[0].resources | length == 1
+          - tls_live.results[1].resources | length == 1
+        fail_msg: Could not read the cluster. Pass tls_backup=<folder of a Step 4 backup>.
+        quiet: true
+
+    - name: Use the live profile (Step 4 is not applied)
+      ansible.builtin.set_fact:
+        tls_break_glass_previous: "{{ tls_live.results[1].resources[0].spec.tlsSecurityProfile | default(none) }}"
+        tls_break_glass_source: "live APIServer profile before Step 4 (cluster {{ tls_live.results[0].resources[0].spec.clusterID }},
+          read {{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }})"
+      when: tls_live.results[1].resources[0].spec.tlsSecurityProfile.type | default('') != 'Modern'
+
+    - name: Use the newest Step 4 backup (Step 4 is applied)
+      when: tls_live.results[1].resources[0].spec.tlsSecurityProfile.type | default('') == 'Modern'
+      block:
+        - name: Find the backup
+          ansible.builtin.include_tasks: find_backup.yml
+          vars:
+            tls_find_step: "4"
+            tls_find_cluster: "{{ tls_live.results[0].resources[0].spec.clusterID }}"
+
+        - name: Stop when there is no backup
+          ansible.builtin.assert:
+            that: tls_backup_entry.state is defined
+            fail_msg: >-
+              Step 4 is applied but no Step 4 backup of this cluster is in {{ tls_backup_dir }}.
+              Use the manual commands in docs/BREAK-GLASS.md.
+            quiet: true
+
+        - name: Keep the source
+          ansible.builtin.set_fact:
+            tls_break_glass_previous: "{{ tls_backup_entry.state.prev_profile }}"
+            tls_break_glass_source: "backup {{ tls_backup_entry.path }} (cluster {{ tls_backup_entry.state.cluster_id }}, taken {{ tls_backup_entry.state.time }})"
+
+- name: Show the break-glass command
+  ansible.builtin.debug:
+    msg: "{{ tls_break_glass_previous | v1k0d3n.ocp_pqc_remediate.tls_break_glass(tls_break_glass_source) | join('\n') }}"

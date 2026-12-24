@@ -1,0 +1,87 @@
+---
+# Step 1: the router.
+- name: Wait for the router
+  ansible.builtin.include_tasks: wait.yml
+  vars:
+    tls_wait_title: "router for {{ tls_ingress_controller }} on TLS 1.3"
+    tls_wait_seconds: "{{ tls_wait_ingress_minutes | int * 60 }}"
+    tls_wait_delay: 10
+    tls_wait_args: {check: ingress, name: "{{ tls_ingress_controller }}", want: VersionTLS13}
+  when: tls_step | string == '1'
+
+# Steps 2 and 3: a new rendered config, then every machine on it.
+- name: Wait for the new rendered config
+  ansible.builtin.include_tasks: wait.yml
+  vars:
+    tls_wait_title: "new rendered config for pool {{ tls_pool }}"
+    tls_wait_seconds: 900
+    tls_wait_delay: 10
+    tls_wait_args:
+      check: rendered
+      pool: "{{ tls_pool }}"
+      previous: "{{ tls_change.rendered_before[tls_pool] }}"
+      kubeletconfig: "{{ tls_change.object.name }}"
+  loop: "{{ tls_change.pools }}"
+  loop_control:
+    loop_var: tls_pool
+  when: tls_step | string in ['2', '3']
+
+- name: Wait for the pools
+  ansible.builtin.include_tasks: wait.yml
+  vars:
+    tls_wait_title: "pools {{ tls_change.pools | join(', ') }} updated"
+    tls_wait_seconds: "{{ tls_change.machines | v1k0d3n.ocp_pqc_remediate.tls_wait_seconds('pool', tls_wait_pool_minutes) }}"
+    tls_wait_delay: 30
+    tls_wait_args: {check: pools, pools: "{{ tls_change.pools }}"}
+  when: tls_step | string in ['2', '3']
+
+# Step 4: the control plane rolls out, then every pool whose node files
+# follow the APIServer TLS profile re-renders and reboots one node at a time.
+- name: Wait for the control plane
+  when: tls_step | string == '4'
+  vars:
+    tls_limit: "{{ tls_change.machines | v1k0d3n.ocp_pqc_remediate.tls_wait_seconds('control_plane', tls_wait_control_plane_minutes) }}"
+  block:
+    - name: Wait for kube-apiserver to observe TLS 1.3
+      ansible.builtin.include_tasks: wait.yml
+      vars:
+        tls_wait_title: kube-apiserver observes TLS 1.3
+        tls_wait_seconds: 1200
+        tls_wait_delay: 15
+        tls_wait_args: {check: kas_min, want: VersionTLS13}
+
+    - name: Wait for the static pods
+      ansible.builtin.include_tasks: wait.yml
+      vars:
+        tls_wait_title: control-plane static pods on the new revision
+        tls_wait_seconds: "{{ tls_limit }}"
+        tls_wait_delay: 30
+        tls_wait_args: {check: static_pods, before: "{{ tls_change.kas_revision_before }}"}
+
+    - name: Wait for the new rendered config of each pool that reboots
+      ansible.builtin.include_tasks: wait.yml
+      vars:
+        tls_wait_title: "new rendered config for pool {{ tls_pool }}"
+        tls_wait_seconds: 900
+        tls_wait_delay: 10
+        tls_wait_args: {check: rendered, pool: "{{ tls_pool }}", previous: "{{ tls_change.rendered_before[tls_pool] }}"}
+      loop: "{{ tls_change.reboot_pools }}"
+      loop_control:
+        loop_var: tls_pool
+
+    - name: Wait for the pools that reboot
+      ansible.builtin.include_tasks: wait.yml
+      vars:
+        tls_wait_title: "pools {{ tls_change.reboot_pools | join(', ') }} rebooted onto the new config"
+        tls_wait_seconds: "{{ tls_limit }}"
+        tls_wait_delay: 30
+        tls_wait_args: {check: pools, pools: "{{ tls_change.reboot_pools }}"}
+      when: tls_change.reboot_pools | length > 0
+
+    - name: Wait for the cluster to stay stable
+      ansible.builtin.include_tasks: wait.yml
+      vars:
+        tls_wait_title: cluster stable for 5 minutes
+        tls_wait_seconds: "{{ tls_limit }}"
+        tls_wait_delay: 30
+        tls_wait_args: {check: stable, hold_seconds: 300}
