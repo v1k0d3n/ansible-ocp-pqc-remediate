@@ -12,6 +12,7 @@ from pathlib import Path
 
 import yaml
 
+from ansible_collections.v1k0d3n.ocp_pqc_remediate.plugins.filter import access_check
 from ansible_collections.v1k0d3n.ocp_pqc_remediate.plugins.plugin_utils import tls
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,6 +108,18 @@ def test_companion_controls_named_here_are_listed():
             continue
         named |= set(re.findall(r"\bPQC-[A-Z]+-\d+\b", path.read_text()))
     assert named == set(USES["controls"]), named
+
+
+def test_a_login_that_cannot_be_used_is_explained_in_the_shared_words():
+    """Both projects say the same sentence for the same API error."""
+    cases = SHARED["login_problems"]
+    assert len(cases) >= 7 and all(case["for"] for case in cases)
+    assert len({case["says"] for case in cases}) == len(cases)
+    for case in cases:
+        for sample in case["for"]:
+            assert access_check.access_check_login_problem({"msg": sample}) == case["says"], sample
+    task = " ".join((ROOT / "collections/ansible_collections/v1k0d3n/ocp_pqc_remediate/roles/access_check/tasks/login.yml").read_text().split())
+    assert "v1k0d3n.ocp_pqc_remediate.access_check_login_problem" in task and SHARED["login_hint"] in task
 
 
 def test_the_check_script_skips_without_a_checkout_and_fails_when_one_is_required(tmp_path):

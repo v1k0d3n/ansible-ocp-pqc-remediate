@@ -24,8 +24,8 @@ held in step. The TLS steps themselves are unchanged.
   menu follows that order.
 - `companion.yml` records what this project and ansible-ocp-pqc-compliance
   must keep the same: shared `just` recipes, the four step names, the
-  restore commands, and the commands, docs and controls each names from the
-  other. Unit tests hold this project to it. `just companion` (part of
+  restore commands, what is said when the cluster login cannot be used, and
+  the commands, docs and controls each names from the other. Unit tests hold this project to it. `just companion` (part of
   `just check`, required in CI) compares the two projects.
 
 ## 0.3.0
