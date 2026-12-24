@@ -6,11 +6,14 @@ verify after.
 This pairs with
 [ansible-ocp-pqc-compliance](https://github.com/v1k0d3n/ansible-ocp-pqc-compliance),
 the read-only audit. The audit tells you what to fix. This project changes
-the cluster, so it needs cluster-admin, and every playbook shows its plan
-and asks before it changes anything.
+the cluster, so it needs cluster-admin. Every playbook that changes the
+cluster shows its plan and asks first. The checks leave nothing changed:
+some start one temporary helper pod and remove it.
 
-Version 0.4.0: etcd backup, and the TLS 1.3 change with preflight, apply,
+Version 0.4.1: etcd backup, and the TLS 1.3 change with preflight, apply,
 verify and rollback. It is not 1.0 yet: run it on a test cluster first.
+Tested live on OpenShift 4.22. Who it is for and what to expect:
+[docs/GUIDE.md](docs/GUIDE.md).
 
 ## Take an etcd backup
 
@@ -47,10 +50,11 @@ before the first one.
 | 3 | `tls-kubelet-master` | Control-plane nodes reboot, one at a time |
 | 4 | `tls-api` | The control plane rolls out, then nodes reboot |
 
-Each step has the same four commands:
+Run the preflight, then each step has the same four commands:
 
 ```sh
 just tls-preflight            # which steps can run, and why not (changes nothing)
+
 just tls-ingress-dry-run      # shows the change, server-side dry run (changes nothing)
 just tls-ingress-apply        # asks, backs up, applies, waits, verifies
 just tls-ingress-verify       # tests real TLS handshakes (changes nothing)
@@ -59,11 +63,12 @@ just tls-ingress-rollback     # asks, restores the saved state, waits
 
 Finish one step before you start the next. Undo in reverse order.
 
-A failed step stops and prints the rollback command. Nothing rolls back by
-itself.
+A failed step stops. When the change was already sent, it prints the
+rollback command. Nothing rolls back by itself.
 
-Step 4 runs only when you can reach every control-plane node over SSH. That
-is the way back if the API stops answering. `just tls-preflight` checks it;
+Step 4 runs only when you can reach every control-plane node over SSH, or
+you state that you have console access to them. That is the way back if
+the API stops answering. `just tls-preflight` checks it;
 `just ssh-verify` checks only that, and tells you which of your keys the
 nodes accept.
 
@@ -86,6 +91,7 @@ just compare      # what was fixed, what regressed
 
 | To | Read |
 |---|---|
+| Know who this is for, what to expect, and who does what | [docs/GUIDE.md](docs/GUIDE.md) |
 | Understand the backup, its options, AAP, restore | [docs/ETCD-BACKUP.md](docs/ETCD-BACKUP.md) |
 | Apply, verify and roll back the TLS 1.3 change, its settings, AAP | [docs/TLS.md](docs/TLS.md) |
 | Recover when the API is unreachable after a change | [docs/BREAK-GLASS.md](docs/BREAK-GLASS.md) |
@@ -93,4 +99,9 @@ just compare      # what was fixed, what regressed
 
 ## License
 
-Apache 2.0. See [LICENSE](LICENSE).
+Apache License 2.0: see [LICENSE](LICENSE).
+
+Two files are GPL-3.0-or-later: see [COPYING](COPYING). They are the
+Ansible modules `plugins/modules/pod_file_fetch.py` and
+`plugins/modules/tls_rollout.py`, which import GPL code from
+`kubernetes.core`. Every file names its licence in its header.

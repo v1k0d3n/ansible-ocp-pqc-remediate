@@ -1,7 +1,9 @@
 ---
-# Check whether each TLS 1.3 step can run, and why not. Changes nothing:
-# every call is a get, a list or a server-side dry run. One temporary pod
-# reads three facts from a control-plane node (skip: -e tls_node_checks=false).
+# Check whether each TLS 1.3 step can run, and why not. Leaves nothing
+# changed: every call is a get, a list or a server-side dry run. One
+# temporary pod reads four facts from a control-plane node (skip:
+# -e tls_node_checks=false). While Step 4 is open it also logs in to every
+# control-plane node over SSH.
 #   ansible-playbook tls_preflight.yml
 - name: Check whether the TLS 1.3 steps can run
   hosts: localhost

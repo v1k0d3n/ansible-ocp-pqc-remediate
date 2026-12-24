@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.1
+
+Documentation corrected after a line-by-line review against the code. No
+change to what the playbooks do.
+
+- New: [docs/GUIDE.md](../../../../docs/GUIDE.md): who the project is for,
+  who does what between this project and ansible-ocp-pqc-compliance, what
+  to expect, what it does not do.
+- Ansible Automation Platform: both AAP sections now say that nothing has
+  been run in AAP, what a job needs, and that the SSH check of Step 4
+  needs a key and host keys an execution environment does not have.
+- Step 4 in AAP: the apply prints the path of `break-glass.txt`, not the
+  command. Run `tls_break_glass.yml` first and keep its output.
+- "Changes nothing" is now defined: the preflight, the dry runs and the
+  verify commands start one temporary helper pod and remove it.
+- docs/TLS.md: every way an apply can end, the missing RESULT row, what
+  `tls_node_checks=false` turns off, the fixed wait limits, the host-key
+  step for the SSH check, and that `tls_patch_existing` and
+  `tls_take_ownership` have unit tests only.
+- docs/ETCD-BACKUP.md: `etcd_backup_plan_only`, and that the default local
+  folder is lost with an AAP job.
+- Licence: unchanged, now stated and shipped in full. Everything is
+  Apache-2.0 except the two modules, which import GPL code from
+  `kubernetes.core` and are GPL-3.0-or-later. The README names them, the
+  GPL text is added as `COPYING`, and both licence texts are now inside
+  the collection file.
+- CI: one result, `ci-passed`, for branch protection.
+
 ## 0.4.0
 
 Break-glass access is easier to fix, and this project and the audit are

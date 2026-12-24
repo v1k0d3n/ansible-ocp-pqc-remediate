@@ -58,7 +58,7 @@ if [[ $OFFLINE -eq 0 ]]; then
   elif [[ -f ${KCFG%%:*} ]]; then
     ok "kubeconfig: ${KCFG%%:*}"
   else
-    bad "no kubeconfig and no K8S_AUTH_HOST" "oc login --web https://api.<cluster>:6443   (see docs/AUTHENTICATION.md)"
+    bad "no kubeconfig and no K8S_AUTH_HOST" "just login https://api.<cluster>:6443"
   fi
   if command -v oc >/dev/null; then
     if user=$(oc whoami 2>/dev/null); then

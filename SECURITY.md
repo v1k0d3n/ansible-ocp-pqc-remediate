@@ -10,7 +10,8 @@ names, hostnames, IP addresses, tokens and certificates first.
 
 ## What counts
 
-- A playbook changes the cluster without showing its plan and asking first.
+- A playbook makes a lasting change to the cluster without showing its plan
+  and asking first.
 - A playbook reports success when the change or backup did not complete.
 - A backup copy is reported verified when it differs from the node.
 - Secret material ends up anywhere other than the backup folder.

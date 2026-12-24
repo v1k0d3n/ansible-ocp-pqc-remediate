@@ -1,7 +1,7 @@
 ---
 namespace: v1k0d3n
 name: ocp_pqc_remediate
-version: 0.4.0
+version: 0.4.1
 readme: README.md
 authors:
   - ansible-ocp-pqc-remediate contributors
@@ -9,7 +9,8 @@ description: >-
   Change OpenShift safely for post-quantum readiness: etcd backup first,
   with checks before and verification after. Pairs with v1k0d3n.ocp_pqc
   (the read-only audit).
-# Apache-2.0, except plugins/modules (GPL-3.0-or-later, as Ansible modules are).
+# Apache-2.0 (LICENSE), except the two files in plugins/modules, which import
+# GPL code from kubernetes.core: GPL-3.0-or-later (COPYING).
 license:
   - Apache-2.0
   - GPL-3.0-or-later

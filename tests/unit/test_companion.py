@@ -122,6 +122,14 @@ def test_a_login_that_cannot_be_used_is_explained_in_the_shared_words():
     assert "v1k0d3n.ocp_pqc_remediate.access_check_login_problem" in task and SHARED["login_hint"] in task
 
 
+def test_every_link_to_a_companion_doc_is_listed():
+    name = COMPANION["companion"]["name"]
+    linked = set()
+    for path in tracked(".md", ".j2", ".yml"):
+        linked |= set(re.findall(r"%s/blob/main/(docs/[A-Za-z0-9_-]+\.md)" % re.escape(name), path.read_text()))
+    assert linked and linked <= set(USES["docs"]), linked - set(USES["docs"])
+
+
 def test_the_check_script_skips_without_a_checkout_and_fails_when_one_is_required(tmp_path):
     assert check_companion.main([str(tmp_path)]) == 0
     assert check_companion.main(["--require", str(tmp_path)]) == 2
@@ -138,7 +146,8 @@ def test_the_check_script_finds_every_kind_of_difference(tmp_path):
     def write(change=None, justfile=None, script=None):
         theirs = yaml.safe_load((ROOT / "companion.yml").read_text())
         theirs["project"], theirs["companion"]["name"] = "ansible-ocp-pqc-compliance", "ansible-ocp-pqc-remediate"
-        theirs["provides"] = {"recipes": ["audit", "audit-measure", "compare"], "docs": [], "catalog": "catalog.yml"}
+        theirs["provides"] = {"recipes": ["audit", "audit-measure", "compare"], "docs": list(USES["docs"]),
+                              "catalog": "catalog.yml"}
         theirs["uses"] = {"recipes": ["tls-api-apply"], "docs": ["docs/TLS.md"], "controls": []}
         if change:
             change(theirs)
@@ -146,6 +155,8 @@ def test_the_check_script_finds_every_kind_of_difference(tmp_path):
         (other / "justfile").write_text(justfile or "".join("%s:\n    true\n\n" % r for r in SHARED["recipes"] + [
             "audit *args", "audit-measure *args", "compare *args"]))
         (other / "catalog.yml").write_text("controls:\n" + "".join("  - id: %s\n" % c for c in USES["controls"]))
+        for doc in USES["docs"]:
+            (other / doc).write_text("# a doc\n")
         (other / "scripts" / "check-companion.py").write_bytes(
             script or (ROOT / "scripts" / "check-companion.py").read_bytes())
 

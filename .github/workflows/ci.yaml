@@ -104,3 +104,15 @@ jobs:
           .venv/bin/yamllint -s .
           .venv/bin/ansible-lint --offline
           .venv/bin/shellcheck scripts/*.sh .githooks/pre-commit
+  ci-passed:
+    # One result for branch protection: passes only when every job above passed.
+    name: ci-passed
+    if: always()
+    needs: [setup, checks]
+    runs-on: ubuntu-latest
+    container: registry.access.redhat.com/ubi9/ubi:latest
+    steps:
+      - name: Every job passed
+        run: |
+          test "${{ needs.setup.result }}" = success
+          test "${{ needs.checks.result }}" = success
