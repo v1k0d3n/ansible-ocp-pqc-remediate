@@ -16,7 +16,7 @@ status_line() {
 # The typical order of work. Also printed by `just workflow`.
 workflow() {
   cat <<'TEXT'
-Typical workflow. Each command shows its plan. Nothing changes without asking.
+Typical workflow. Each command shows its plan. No lasting change without asking.
 
   1. just setup                    install everything into .venv
   2. just login <api-url>          log in (the changes need cluster-admin)

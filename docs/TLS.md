@@ -21,6 +21,10 @@ Each step has the same commands. For step 1:
 
 Finish one step, and its reboots, before you start the next.
 
+"No" means nothing is left changed. The preflight, every dry run and every
+verify start one temporary helper pod on a control-plane node, in its own
+namespace, and remove it. The pod is privileged, like `oc debug node`.
+
 Every apply:
 
 1. Runs the preflight and refuses unless the step is allowed.
@@ -30,8 +34,8 @@ Every apply:
 5. Applies only the TLS profile field, and waits for the rollout with a time limit.
 6. Tests real TLS handshakes.
 
-If anything fails it stops and prints the rollback command. It never rolls
-back by itself: a second change during a failing rollout can make things
+If anything fails it stops. When it fails after the change was sent, it
+prints the rollback command. It never rolls back by itself: a second change during a failing rollout can make things
 worse, so that decision stays with you.
 
 ## 1. Check your clients
@@ -49,12 +53,12 @@ These cannot do TLS 1.3:
 - Load balancers that run HTTPS health checks or re-encrypt to the cluster,
   TLS-inspecting proxies and firewalls, monitoring, backup and SIEM agents
 
-No cluster log records which TLS version a client used. Test from each
-client host. `OK` means that host's TLS library can do TLS 1.3:
+By default no cluster log records which TLS version a client used. Test
+from each client host. `OK` means that host's TLS library can do TLS 1.3:
 
 ```sh
-# API
-echo | openssl s_client -connect "$(oc whoami --show-server | sed 's#^https://##')" -tls1_3 2>/dev/null \
+# API: replace the host
+echo | openssl s_client -connect api.example.com:6443 -tls1_3 2>/dev/null \
   | grep -q 'TLSv1\.3' && echo OK || echo FAIL
 
 # A route: replace the host
@@ -72,9 +76,13 @@ replace every client that fails before you continue.
 just tls-preflight
 ```
 
-It changes nothing. Every call is a get, a list or a server-side dry run.
-One temporary pod reads four facts from a control-plane node and is
-removed (`-e tls_node_checks=false` creates nothing at all).
+It leaves nothing changed. Every call is a get, a list or a server-side dry
+run. One temporary pod reads four facts from a control-plane node and is
+removed.
+
+`-e tls_node_checks=false` creates nothing at all. The node checks then do
+not run, including the image pull test: it becomes a `WARN` and no longer
+blocks a step.
 
 It also logs in to every control-plane node over SSH. That is the way back
 if Step 4 leaves the API unreachable. Step 4 is `BLOCK` until it works on
@@ -125,12 +133,19 @@ just tls-kubelet-master-apply
 just tls-kubelet-master-verify
 ```
 
-The apply already tests its own endpoints at the end. Run the verify
-command to test them again at any time.
+The apply tests its own endpoints at the end. Run the verify command to
+test them again at any time.
 
-It ends with `STEP <n> COMPLETE` or `STEP <n> DID NOT COMPLETE`. On the
-second, read the message and decide whether to run the printed rollback
-command.
+How an apply ends:
+
+| Last line | Means |
+|---|---|
+| `STEP <n> COMPLETE` | Applied, rolled out and verified |
+| `STEP <n> DID NOT COMPLETE` | The change was sent, then something failed. Read the message and decide whether to run the printed rollback command |
+| `STEP <n> WAS NOT APPLIED` | The change request itself failed. Nothing was changed |
+| `Step <n> was not applied. Nothing was changed.` | The preflight did not allow the step |
+| `Step <n> is DONE. Nothing to do.` (or `SKIP`) | Already applied, or not needed on this cluster |
+| `Not confirmed. Nothing was changed.` | You did not confirm |
 
 - **Step 1** changes only the client-facing side of the router. Passthrough
   routes and router-to-backend (re-encrypt) connections are not changed.
@@ -172,6 +187,9 @@ and file that will change. Plan Step 4 like a node update.
    just tls-api-verify
    ```
 
+   The apply tests only the API server at its end. `just tls-api-verify`
+   tests all five endpoints of Step 4.
+
 While the control plane rolls out, your own `oc` commands can time out or
 answer `Unauthorized` for a short time. The apply waits through this. Run
 the command again a minute later.
@@ -201,8 +219,9 @@ and rejected TLS 1.2.
 | `READY (TLS 1.3 only, PQ hybrid)` | Done | None |
 | `TLS 1.3 only, no PQ hybrid yet` | The component's TLS library does not offer ML-KEM yet | Plan the platform update with Red Hat |
 | `ACTION: TLS 1.2 still accepted` | The step for that endpoint is not applied or not rolled out | Check that step |
+| `TLS 1.3 only, PQ hybrid not tested (node OpenSSL has no ML-KEM)` | The test node's OpenSSL cannot offer ML-KEM, so that part was not tested | Test from a host whose OpenSSL offers ML-KEM, or with the audit's `just audit-measure` |
 | `UNREACHABLE` | Not reachable from the test node | Check the address or network policy |
-| `UNKNOWN` | An unexpected handshake result | Investigate before continuing |
+| `UNKNOWN: unexpected handshake result` | The answer was neither a TLS 1.2 handshake nor a refusal | Investigate before continuing |
 
 `HYBRID` is the post-quantum hybrid group negotiated over TLS 1.3. It tests
 `X25519MLKEM768`, `SecP256r1MLKEM768` and `SecP384r1MLKEM1024`, when the
@@ -282,6 +301,9 @@ It logs in to every control-plane node as `core` and looks for the recovery
 kubeconfig. It never asks for a password or to accept a host key: it fails
 and says why. It exits non-zero unless every node answers.
 
+- "The host key is unknown or changed": your workstation has never
+  connected to that node. Connect once by hand, check the host key, and
+  accept it: `ssh core@<node>`. Then run the check again.
 - It changes nothing. Like any SSH login, each one is recorded in the node's
   logs.
 - "The node did not accept your SSH key": the check then lists the keys the
@@ -348,15 +370,20 @@ Pass with `-e name=value`.
 | `tls_dry_run` | `false` | Show the change and dry-run it. No backup, no change |
 | `tls_confirm` | `false` | Skip the typed confirmation (needed where there is no terminal) |
 | `tls_backup` | newest applied | Rollback: the backup folder to restore |
-| `tls_backup_dir` | `tls-backups/` | Where applies save their state |
-| `tls_node_checks` | `true` | Preflight: start the temporary pod for the node checks |
-| `tls_image_pull_check` | `true` | Preflight: ask the image registry for the release image from one node. A failure blocks steps 2, 3 and 4 |
+| `tls_backup_dir` | `tls-backups/` | Where applies save their state. An absolute path |
+| `tls_node_checks` | `true` | Preflight: start the temporary pod for the node checks. `false` also skips the image pull test |
+| `tls_image_pull_check` | `true` | Preflight: ask the image registry for the release image from one node. A failure blocks the steps that drain nodes: 2, 3, and 4 when a pool will reboot. Needs `tls_node_checks` |
 | `tls_ignore_operators` | none | ClusterOperators whose state is not held against the cluster |
 | `tls_etcd_backup_dir` | `backups/` | Where the preflight looks for local etcd backups |
 | `ssh_check_user`, `ssh_check_key`, `ssh_check_address_type`, `ssh_check_timeout` | `core`, none, `InternalIP`, `10` | The SSH check: login, key file, node address, seconds per node |
 | `tls_wait_ingress_minutes` | `30` | Time limit for the router rollout |
 | `tls_wait_pool_minutes` | 60 + 20 per machine | Time limit for a pool rollout |
-| `tls_wait_control_plane_minutes` | 90 + 20 per machine | Time limit for each control-plane wait |
+| `tls_wait_control_plane_minutes` | 90 + 20 per machine | Time limit for the control-plane rollout waits of Step 4 |
+| `tls_pod_timeout` | `300` | Seconds to wait for the temporary pod |
+
+Three waits have fixed limits: 15 minutes for the Machine Config Operator
+to render a new config (steps 2, 3 and 4), and 20 minutes for
+kube-apiserver to observe the new profile (Step 4).
 
 ## Image pulls
 
@@ -370,7 +397,7 @@ of those steps:
 
 | Line | Means |
 |---|---|
-| `BLOCK` `<node> could not reach the registry of the release image` | One control-plane node asked the registry for the release image, with the node's own pull secret, mirrors and proxy settings, and got no answer. Steps 2, 3 and 4 will not run. `tls_accept_risks` does not change that |
+| `BLOCK` `<node> could not reach the registry of the release image` | One control-plane node asked the registry for the release image, with the node's own pull secret, mirrors and proxy settings, and got no answer. Steps 2 and 3 will not run, nor Step 4 when a pool will reboot. `tls_accept_risks` does not change that |
 | `RISK` `N pods cannot pull an image now` | Pending pods in `ImagePullBackOff` or `ErrImagePull`. One workload with a wrong image name is harmless. Many pods in many namespaces point at the registry, DNS or the pull secret |
 
 The test downloads no image. It runs on one node, so it does not prove
@@ -422,6 +449,9 @@ same pool: the newest one overrides the others. A new KubeletConfig would
 drop the existing one's settings. The preflight finds them from the live
 MachineConfigs and blocks the step.
 
+`tls_patch_existing` has unit tests only. It has not been run on a live
+cluster yet: try it on a test cluster first.
+
 **One existing KubeletConfig on that pool:** add the profile to it. The
 preflight names it:
 
@@ -440,8 +470,9 @@ waiting for each pool to finish. Or ask Red Hat support.
 ## A profile set by someone else
 
 If another tool or person set the TLS profile field, the dry run reports a
-field-manager conflict and the step is blocked. After you confirm nothing
-will set it back:
+field-manager conflict and the step is blocked. `tls_take_ownership` has
+unit tests only. It has not been run on a live cluster yet. After you
+confirm nothing will set the field back:
 
 ```sh
 just tls-ingress-apply -e tls_take_ownership=true
@@ -451,29 +482,53 @@ The backup records the previous value, and the rollback restores it.
 
 ## Ansible Automation Platform
 
+> **Not yet run in AAP.** The playbooks take every confirmation as a
+> variable, and CI runs the unit tests, the syntax check and
+> `ansible-test sanity` on ansible-core 2.16 (the AAP 2.5 version). No
+> playbook has been run in AAP. Run each step from a workstation on a test
+> cluster first.
+
+What a job needs:
+
+- An execution environment with the `kubernetes.core` collection
+  ([collections/requirements.yml](../collections/requirements.yml)), the
+  Python packages `kubernetes`, `jsonpatch` and `PyYAML`
+  ([requirements.txt](../requirements.txt)), and `openssh-clients` for the
+  SSH check. This project does not ship an execution environment
+  definition yet.
+- The inventory in `inventory/` (`localhost` only).
+- A cluster-admin "OpenShift or Kubernetes API Bearer Token" credential.
+
 | Playbook | Extra variables |
 |---|---|
 | `tls_preflight.yml` | none |
 | `tls_apply.yml` | `tls_step` (1 to 4), `tls_confirm: true`, and `tls_accept_risks: true` when you accept the `RISK` lines |
 | `tls_rollback.yml` | `tls_step` (1 to 4), `tls_confirm: true` |
 | `tls_verify.yml` | none for every step, or `tls_step` (1 to 4) for one |
+| `tls_break_glass.yml` | none |
 
 The `just` commands pass the step for you: `tls-ingress` is 1,
 `tls-kubelet-worker` is 2, `tls-kubelet-master` is 3, `tls-api` is 4.
 
-Use a cluster-admin "OpenShift or Kubernetes API Bearer Token" credential.
-
 A job's filesystem is discarded when it ends, and the rollback needs the
 state the apply saved. Set `tls_backup_dir` to storage mounted into the
-execution environment. The apply also prints the previous profile, and for
-Step 4 the break-glass command: keep the job output.
+execution environment.
 
 Run `tls_apply.yml` with `tls_dry_run: true` first. It shows the preflight
 and the change without making it.
 
-Step 4 checks SSH from the execution environment to every control-plane
-node. Give the job a key the nodes accept (`ssh_check_key`), or set
-`tls_break_glass_access: console` after you confirmed console access.
+Before Step 4:
+
+1. Run `tls_break_glass.yml` as a job and keep its output outside the
+   cluster. It prints the break-glass command. The apply prints only the
+   previous profile and the path of `break-glass.txt` inside
+   `tls_backup_dir`.
+2. Decide how Step 4 proves break-glass access. The SSH check runs from
+   the execution environment. It needs a key the nodes accept and the
+   nodes' host keys in `known_hosts`: it never accepts a host key by
+   itself. Neither is in a fresh execution environment, and this path has
+   not been tried in AAP. Until it has, confirm console access to every
+   control-plane node yourself and set `tls_break_glass_access: console`.
 
 ## Not supported
 

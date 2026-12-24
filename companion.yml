@@ -84,10 +84,10 @@ provides:
     - tls-kubelet-master-apply
     - tls-api-apply
     - tls-api-break-glass
-  docs: [docs/BREAK-GLASS.md, docs/ETCD-BACKUP.md, docs/TLS.md]
+  docs: [docs/BREAK-GLASS.md, docs/ETCD-BACKUP.md, docs/GUIDE.md, docs/TLS.md]
 
 # What this project names from the companion: it must exist there.
 uses:
   recipes: [audit, audit-measure, compare]
-  docs: []
+  docs: [docs/GUIDE.md]
   controls: [PQC-OPS-03, PQC-SSH-02]
