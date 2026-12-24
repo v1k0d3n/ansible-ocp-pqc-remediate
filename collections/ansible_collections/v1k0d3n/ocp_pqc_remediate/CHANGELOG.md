@@ -21,7 +21,11 @@ change to what the playbooks do.
   `tls_take_ownership` have unit tests only.
 - docs/ETCD-BACKUP.md: `etcd_backup_plan_only`, and that the default local
   folder is lost with an AAP job.
-- Licence: the two modules are GPL-3.0-or-later. The README now says so.
+- Licence: unchanged, now stated and shipped in full. Everything is
+  Apache-2.0 except the two modules, which import GPL code from
+  `kubernetes.core` and are GPL-3.0-or-later. The README names them, the
+  GPL text is added as `COPYING`, and both licence texts are now inside
+  the collection file.
 - CI: one result, `ci-passed`, for branch protection.
 
 ## 0.4.0

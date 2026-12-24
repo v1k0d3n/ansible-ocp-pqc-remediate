@@ -99,6 +99,9 @@ just compare      # what was fixed, what regressed
 
 ## License
 
-Apache 2.0: see [LICENSE](LICENSE). The two Ansible modules in
-`plugins/modules/` are GPL-3.0-or-later, as Ansible modules are; each file
-says so in its header.
+Apache License 2.0: see [LICENSE](LICENSE).
+
+Two files are GPL-3.0-or-later: see [COPYING](COPYING). They are the
+Ansible modules `plugins/modules/pod_file_fetch.py` and
+`plugins/modules/tls_rollout.py`, which import GPL code from
+`kubernetes.core`. Every file names its licence in its header.

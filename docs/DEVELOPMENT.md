@@ -41,6 +41,10 @@ commands, and say the same thing when the cluster login cannot be used.
   documentation IP ranges (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`).
 - `main` is protected. Every change goes through a pull request that
   passes CI (`ci-passed`). Nobody pushes to `main`, maintainers included.
+- Licence: a new file is Apache-2.0 and says so in its header. The files the
+  README names under License are GPL-3.0-or-later. `LICENSE` and `COPYING`
+  are kept twice, in the repository and in the collection folder, so the
+  built collection file has them. A unit test holds all of this together.
 - Every playbook that changes the cluster shows its plan first and needs
   confirmation (`*_confirm: true`). A check may start a temporary helper
   pod, and must remove it.
