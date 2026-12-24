@@ -172,6 +172,10 @@ and file that will change. Plan Step 4 like a node update.
    just tls-api-verify
    ```
 
+While the control plane rolls out, your own `oc` commands can time out or
+answer `Unauthorized` for a short time. The apply waits through this. Run
+the command again a minute later.
+
 ## 5. Verify
 
 ```sh
