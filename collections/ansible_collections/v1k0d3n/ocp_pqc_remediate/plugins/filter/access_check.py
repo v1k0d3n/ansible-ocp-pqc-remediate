@@ -4,6 +4,8 @@
 """Filter for the access_check role."""
 from __future__ import annotations
 
+import re
+
 DOCUMENTATION = r"""
 name: access_check_line
 short_description: One missing permission, with the oc command that checks it
@@ -33,7 +35,13 @@ def access_check_login_problem(result):
     """One sentence on why the SelfSubjectReview failed, from the registered
     result. No traceback, no response headers."""
     text = " ".join(str((result or {}).get("msg") or "no response").split())
+    # The API answers with a JSON Status: keep its message, drop the rest.
+    status = re.search(r'"message":"((?:[^"\\]|\\.)*)"', text)
+    if status:
+        text = status.group(1).replace('\\"', '"')
     low = text.lower()
+    if "system:anonymous" in low:
+        return "You are not logged in to the cluster: the login holds no token (the API sees system:anonymous)."
     if "401" in low or "unauthorized" in low:
         return "You are not logged in to the cluster, or the login has expired (401 Unauthorized)."
     if "no configuration found" in low or "invalid kube-config" in low:
