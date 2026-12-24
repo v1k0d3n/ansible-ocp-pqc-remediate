@@ -25,7 +25,8 @@ commands. `companion.yml` in each project records that.
 - `tests/unit/test_companion.py` holds this project to its own file.
 - `just companion` compares the two files. It needs the other project
   checked out next to this one (`../ansible-ocp-pqc-compliance`), or its
-  path as an argument. Without it the check says "skipped".
+  path as an argument. Without it the check says "skipped". CI clones the
+  companion and requires the check.
 - `scripts/check-companion.py` is the same file in both projects.
 
 ## Rules
