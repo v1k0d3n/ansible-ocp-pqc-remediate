@@ -5,6 +5,11 @@
 - name: Roll back one TLS 1.3 step
   hosts: localhost
   gather_facts: false
+  pre_tasks:
+    - name: Check the login
+      ansible.builtin.include_role:
+        name: v1k0d3n.ocp_pqc_remediate.access_check
+        tasks_from: login
   roles:
     - role: v1k0d3n.ocp_pqc_remediate.tls
       vars:

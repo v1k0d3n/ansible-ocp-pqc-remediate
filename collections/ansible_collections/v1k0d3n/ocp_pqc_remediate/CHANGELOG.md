@@ -14,6 +14,10 @@ held in step. The TLS steps themselves are unchanged.
 - When the control-plane nodes accept no SSH key at all, `just ssh-verify`
   and the Step 4 preflight say so: SSH break-glass is not possible until a
   key is added.
+- An expired or missing cluster login is now one line with the command to
+  log in, in every playbook. Before, `just ssh-verify`, `just etcd-backup`,
+  `just tls-verify` and the rollbacks stopped with a Python traceback.
+  `just tls-api-break-glass` says how to go on without the API.
 - `docs/BREAK-GLASS.md` is the one recovery guide for this project and for
   ansible-ocp-pqc-compliance.
 - `just workflow` and `w` in the menu show the typical order of work. The
