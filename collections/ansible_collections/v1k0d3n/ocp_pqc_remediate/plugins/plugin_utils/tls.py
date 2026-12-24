@@ -1102,8 +1102,12 @@ def latest_backup(backups, step, cluster_id):
     return sorted(hits, key=lambda b: b["path"])[-1]["path"] if hits else None
 
 
-def rollback_plan(step, state, cluster_id, current, applied=True):
-    """What restoring a backup does. action: nothing, patch or delete."""
+def rollback_plan(step, state, cluster_id, current, applied=True, pods_pending=()):
+    """What restoring a backup does. action: nothing, patch or delete.
+
+    pods_pending: the cluster's Pending pods, or None when they could not be
+    read. A rollback of steps 2 to 4 drains nodes, so pods that cannot pull
+    an image are named as a WARNING. A rollback is never refused for it."""
     step = str(step)
     problems, lines = [], []
     obj = state.get("object") or {}
@@ -1141,6 +1145,18 @@ def rollback_plan(step, state, cluster_id, current, applied=True):
                            "time (single-node: one reboot)."}.get(
             step, "Pools %s roll out again: every node is drained and rebooted, one at a time (single-node: "
                   "rebooted without a drain; the whole cluster is down meanwhile)." % ", ".join(pools)))
+        if step in ("2", "3", "4"):
+            if pods_pending is None:
+                lines.append("WARNING: could not check whether pods can pull images. This rollback drains nodes: a "
+                             "pod that moves and cannot pull its image does not start, and can stall the drain.")
+            else:
+                stuck = pods_failing_pulls(pods_pending)
+                if stuck:
+                    lines.append("WARNING: %d pod%s cannot pull an image now: %s%s. This rollback drains nodes: a "
+                                 "pod that moves and cannot pull its image does not start, and can stall the "
+                                 "drain. The rollback is not refused." % (
+                                     len(stuck), "" if len(stuck) == 1 else "s", ", ".join(stuck[:5]),
+                                     " (and %d more)" % (len(stuck) - 5) if len(stuck) > 5 else ""))
     return {"action": action, "patch": patch, "object": obj, "pools": pools, "previous": previous,
             "prev_ingress_min": state.get("prev_ingress_min"), "prev_kas_min": state.get("prev_kas_min"),
             "problems": problems, "lines": lines}

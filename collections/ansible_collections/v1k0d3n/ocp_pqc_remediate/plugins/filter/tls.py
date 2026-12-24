@@ -168,8 +168,8 @@ def tls_latest_backup(backups, step, cluster_id):
     return tls.latest_backup(backups, step, cluster_id)
 
 
-def tls_rollback_plan(state, step, cluster_id, current, applied=True):
-    return tls.rollback_plan(step, state, cluster_id, current, bool(applied))
+def tls_rollback_plan(state, step, cluster_id, current, applied=True, pods_pending=()):
+    return tls.rollback_plan(step, state, cluster_id, current, bool(applied), pods_pending=pods_pending)
 
 
 def tls_rollback_check(plan, current):

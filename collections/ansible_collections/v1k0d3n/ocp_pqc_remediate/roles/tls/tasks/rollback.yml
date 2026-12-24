@@ -60,11 +60,24 @@
     label: "{{ item.kind }}{{ '/' ~ item.name if item.name is defined else '' }}"
   register: tls_now_reads
 
+# A rollback of steps 2 to 4 drains nodes. Pods that cannot pull an image
+# are shown as a warning. The rollback is never refused for it, and a failed
+# read here does not stop it.
+- name: Look for pods that cannot pull an image (read-only)
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Pod
+    field_selectors: [status.phase=Pending]
+  register: tls_pending_pods
+  failed_when: false
+  when: tls_step | string in ['2', '3', '4']
+
 - name: Plan the rollback
   ansible.builtin.set_fact:
     tls_now: "{{ dict(tls_now_reads.results | map(attribute='item.key') | zip(tls_now_reads.results | map(attribute='resources'))) }}"
     tls_rollback: "{{ tls_backup_entry.state | v1k0d3n.ocp_pqc_remediate.tls_rollback_plan(tls_step,
-      (tls_cv.resources | first).spec.clusterID, tls_now_reads.results[0].resources, tls_backup_entry.applied) }}"
+      (tls_cv.resources | first).spec.clusterID, tls_now_reads.results[0].resources, tls_backup_entry.applied,
+      tls_pending_pods.resources | default(none)) }}"
 
 - name: Show the rollback
   ansible.builtin.debug:

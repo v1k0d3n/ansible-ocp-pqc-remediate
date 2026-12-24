@@ -35,7 +35,8 @@ ocp-pqc-upgrades.
   live cluster: its nodes could not resolve the registry, the drained pods
   never started elsewhere, and the drain of the next node stalled. Skip the
   node test with `tls_image_pull_check=false`. The `tls` access profile now
-  also needs to list pods.
+  also needs to list pods. A rollback of steps 2 to 4 names such pods as a
+  warning and is never refused for it.
 - `tls_rollout` module: one read-only check of a rollout, for the waits. An
   unreachable API counts as "still running", not as a failure.
 - `tls_patch_existing` and `tls_take_ownership` now work: add the profile

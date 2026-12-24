@@ -226,6 +226,8 @@ just tls-ingress-rollback
 - A KubeletConfig the apply created is deleted. An existing one it changed
   gets its previous value back.
 - Kubelet rollbacks reboot the pool's nodes again.
+- A rollback of steps 2, 3 or 4 drains nodes. It warns when pods cannot pull
+  an image, and still runs. See [Image pulls](#image-pulls).
 - A backup from another cluster is refused.
 
 API unreachable: [BREAK-GLASS.md](BREAK-GLASS.md).

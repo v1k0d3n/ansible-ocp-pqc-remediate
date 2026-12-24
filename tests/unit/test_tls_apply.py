@@ -5,7 +5,7 @@ import json
 
 import pytest
 from conftest import (CLUSTER_ID, PARAMS, apiserver, co, cond, infrastructure, ingresscontroller, kubeletconfig,
-                      node, pool, route, static_operator, tls_raw)
+                      node, pod, pool, route, static_operator, tls_raw)
 from test_tls import BAD_SSH, GOOD_NODE, all_done, existing_kc, run
 
 from ansible_collections.v1k0d3n.ocp_pqc_remediate.plugins.module_utils import tls_state
@@ -254,6 +254,44 @@ def test_rollback_deletes_a_kubeletconfig_the_apply_created():
     assert tls.rollback_check(p, []) is None
     assert "still exists" in tls.rollback_check(p, [kubeletconfig("tls13-prep-worker", "Modern")])
     assert tls.rollback_plan(2, s, CLUSTER_ID, [])["action"] == "nothing"
+
+
+def rollback_cases():
+    """A rollback of each step that changes the cluster: (step, state, current)."""
+    return [(1, state(1), [ingresscontroller(profile="Modern")]),
+            (2, state(2, existed=False, pools=["worker"]), [kubeletconfig("tls13-prep-worker", "Modern")]),
+            (3, state(3, existed=False, pools=["master"]), [kubeletconfig("tls13-prep-master", "Modern")]),
+            (4, state(4), [apiserver("Modern")])]
+
+
+def test_rollback_that_drains_warns_about_pods_that_cannot_pull_and_still_runs():
+    stuck = [pod("app", "web-%d" % i, waiting="ImagePullBackOff") for i in range(6)] + [pod("app", "fine")]
+    for step, saved, current in rollback_cases():
+        quiet = tls.rollback_plan(step, saved, CLUSTER_ID, current, pods_pending=[pod("app", "fine")])
+        loud = tls.rollback_plan(step, saved, CLUSTER_ID, current, pods_pending=stuck)
+        assert "WARNING" not in "\n".join(quiet["lines"])
+        assert loud["action"] == quiet["action"] != "nothing" and loud["problems"] == [] and loud["patch"] == quiet["patch"]
+        warned = [x for x in loud["lines"] if x.startswith("WARNING")]
+        if step == 1:
+            assert warned == []
+        else:
+            assert len(warned) == 1 and "6 pods cannot pull an image now: app/web-0" in warned[0]
+            assert "(and 1 more)" in warned[0] and "not refused" in warned[0]
+
+
+def test_rollback_says_when_it_could_not_check_image_pulls():
+    for step, saved, current in rollback_cases():
+        p = tls.rollback_plan(step, saved, CLUSTER_ID, current, pods_pending=None)
+        warned = [x for x in p["lines"] if x.startswith("WARNING")]
+        assert p["problems"] == [] and p["action"] != "nothing"
+        assert (warned == []) if step == 1 else ("could not check whether pods can pull images" in warned[0])
+
+
+def test_rollback_with_nothing_to_do_gives_no_image_pull_warning():
+    stuck = [pod("app", "web", waiting="ImagePullBackOff")]
+    p = tls.rollback_plan(4, state(4), CLUSTER_ID, [apiserver()], pods_pending=stuck)
+    assert p["action"] == "nothing" and "WARNING" not in "\n".join(p["lines"])
+    assert tls.rollback_plan(4, state(4), CLUSTER_ID, [apiserver()], pods_pending=None)["lines"] == p["lines"]
 
 
 def test_rollback_of_a_patched_kubeletconfig_restores_it():
