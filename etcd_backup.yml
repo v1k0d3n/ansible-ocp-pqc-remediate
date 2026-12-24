@@ -7,5 +7,10 @@
 - name: Take an etcd backup
   hosts: localhost
   gather_facts: false
+  pre_tasks:
+    - name: Check the login
+      ansible.builtin.include_role:
+        name: v1k0d3n.ocp_pqc_remediate.access_check
+        tasks_from: login
   roles:
     - role: v1k0d3n.ocp_pqc_remediate.etcd_backup

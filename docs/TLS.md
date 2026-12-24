@@ -284,13 +284,44 @@ and says why. It exits non-zero unless every node answers.
 
 - It changes nothing. Like any SSH login, each one is recorded in the node's
   logs.
-- "The node did not accept your SSH key": the nodes accept the keys set in
-  MachineConfigs, usually `99-master-ssh`. Use one of those keys, or run the
-  check from the host that has it:
+- "The node did not accept your SSH key": the check then lists the keys the
+  nodes accept and the public keys on your workstation (your SSH agent and
+  `~/.ssh/*.pub`), and says which ones match:
+
+  ```text
+  Keys the control-plane nodes accept for core (rendered-master-<hash>):
+    ssh-ed25519  SHA256:<fingerprint>
+  Your keys on this workstation:
+    not accepted  ssh-rsa      SHA256:<fingerprint>  SSH agent
+    accepted      ssh-ed25519  SHA256:<fingerprint>  ~/.ssh/id_ed25519.pub
+  Next:
+    Use the key file that matches: just ssh-verify -e ssh_check_key=~/.ssh/id_ed25519
+  ```
+
+  It reads public keys only and prints the type and SHA-256 fingerprint,
+  never the key's comment. To list your own fingerprints:
+
+  ```sh
+  ssh-add -l                          # keys in your SSH agent
+  ssh-keygen -lf ~/.ssh/<name>.pub    # one key file
+  ```
+
+  The accepted keys come from the MachineConfig each control-plane node
+  runs. They are set in `99-master-ssh`:
 
   ```sh
   oc get machineconfig 99-master-ssh -o jsonpath='{.spec.config.passwd.users[*].sshAuthorizedKeys}'
   ```
+
+- "The control-plane nodes accept no SSH key": no key is set for `core`, so
+  SSH break-glass is not possible. Add a public key to the
+  `sshAuthorizedKeys` of `core` in `99-master-ssh`, or use console access
+  (below). Red Hat: "Changing SSH keys by using a machine config is
+  supported only for the core user", and the change is applied "without
+  draining or rebooting the node" (OpenShift Container Platform 4.22,
+  "Machine config overview", "What can you change with machine configs?":
+  [documentation](https://docs.redhat.com/en/documentation/openshift_container_platform/4.22/configure-machine_config_overview_2)).
+  The audit reports the same under PQC-OPS-03.
 
 - Another key file: `-e ssh_check_key=<path>`.
 - Another address or login: `-e ssh_check_address_type=Hostname`,

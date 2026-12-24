@@ -14,12 +14,17 @@ play := venv / "ansible-playbook"
 # Interactive menu (plain list when not on a terminal)
 [private]
 default:
-    @if [[ -t 0 && -t 1 ]]; then scripts/menu.sh; else just --list; fi
+    @if [[ -t 0 && -t 1 ]]; then scripts/menu.sh; else scripts/menu.sh --workflow; echo; just --list; fi
 
 # Interactive menu
 [group('start here')]
 menu:
     @scripts/menu.sh
+
+# Show the typical order of work, from setup to verify
+[group('start here')]
+workflow:
+    @scripts/menu.sh --workflow
 
 # Create or update .venv and install pinned dependencies (never touches system Python)
 [group('start here')]
@@ -210,9 +215,14 @@ sanity: _venv
 public-safe:
     scripts/check-public-safe.sh
 
+# Check this project against its companion, ansible-ocp-pqc-compliance (default: ../ansible-ocp-pqc-compliance)
+[group('develop')]
+companion *args: _venv
+    {{ venv }}/python scripts/check-companion.py "$@"
+
 # The fast CI checks (CI also runs sanity)
 [group('develop')]
-check: public-safe test lint
+check: public-safe test lint companion
     {{ play }} --syntax-check access_check.yml etcd_backup.yml tls_preflight.yml tls_apply.yml tls_rollback.yml tls_verify.yml tls_break_glass.yml ssh_verify.yml
 
 # Install dev tools too (lint, tests)

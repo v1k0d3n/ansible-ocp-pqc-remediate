@@ -32,13 +32,22 @@
         name: "{{ 'version' if item == 'ClusterVersion' else 'cluster' }}"
       loop: [ClusterVersion, APIServer]
       register: tls_live
+      failed_when: false
 
+    # This command is for the moment the API may not answer: say how to go
+    # on without it, not only that the read failed.
     - name: Stop when the cluster cannot be read
       ansible.builtin.assert:
         that:
-          - tls_live.results[0].resources | length == 1
-          - tls_live.results[1].resources | length == 1
-        fail_msg: Could not read the cluster. Pass tls_backup=<folder of a Step 4 backup>.
+          - tls_live.results[0].resources | default([]) | length == 1
+          - tls_live.results[1].resources | default([]) | length == 1
+        fail_msg: >-
+          Could not read the cluster.
+          {{ tls_live.results | selectattr('msg', 'defined') | first | default({})
+          | v1k0d3n.ocp_pqc_remediate.access_check_login_problem }}
+          With a Step 4 backup no API access is needed: just tls-api-break-glass -e
+          tls_backup=tls-backups/<time>-step4. Without one, the manual commands are in
+          docs/BREAK-GLASS.md.
         quiet: true
 
     - name: Use the live profile (Step 4 is not applied)

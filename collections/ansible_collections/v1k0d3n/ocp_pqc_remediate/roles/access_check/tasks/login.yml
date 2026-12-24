@@ -1,0 +1,23 @@
+---
+# Is there a valid login to the cluster? One read-only request
+# (SelfSubjectReview). Every playbook runs this first, so an expired login
+# is one clear line and not a failed read halfway through.
+#
+# Sets access_check_whoami.
+- name: Identify the current user (SelfSubjectReview)
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: authentication.k8s.io/v1
+      kind: SelfSubjectReview
+  register: access_check_whoami
+  changed_when: false
+  failed_when: false
+
+- name: Stop when the cluster cannot be reached or the login is not valid
+  ansible.builtin.fail:
+    msg: >-
+      {{ access_check_whoami | v1k0d3n.ocp_pqc_remediate.access_check_login_problem }}
+      Workstation: run `just login https://api.<cluster>:6443`. AAP: attach an
+      "OpenShift or Kubernetes API Bearer Token" credential.
+  when: access_check_whoami.failed | default(false) or access_check_whoami.result is not defined

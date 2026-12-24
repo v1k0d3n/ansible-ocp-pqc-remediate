@@ -5,24 +5,8 @@
     fail_msg: "access_check_profile must be one of: {{ access_check_requirements.keys() | join(', ') }}"
     quiet: true
 
-- name: Identify the current user (SelfSubjectReview)
-  kubernetes.core.k8s:
-    state: present
-    definition:
-      apiVersion: authentication.k8s.io/v1
-      kind: SelfSubjectReview
-  register: access_check_whoami
-  changed_when: false
-  failed_when: false
-
-- name: Stop when the cluster cannot be reached or the login is not valid
-  ansible.builtin.fail:
-    msg: >-
-      Cannot reach the cluster API as an authenticated user:
-      {{ (access_check_whoami.msg | default('no response'))[:400] }}.
-      Workstation: run `just login https://api.<cluster>:6443`. AAP: attach an
-      "OpenShift or Kubernetes API Bearer Token" credential.
-  when: access_check_whoami.failed | default(false) or access_check_whoami.result is not defined
+- name: Check the login
+  ansible.builtin.include_tasks: login.yml
 
 - name: Ask the API which required actions are allowed (SelfSubjectAccessReview)
   kubernetes.core.k8s:

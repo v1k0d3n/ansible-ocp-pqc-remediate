@@ -756,12 +756,15 @@ def preflight(raw, params, node_facts=None, dry_runs=None, local_backup=None, no
         else:
             break_glass = "failed"
             first = (ssh.get("failed") or [{}])[0]
+            no_key = ("The control-plane nodes accept no SSH key at all (rendered MachineConfig): add one first. "
+                      if ssh.get("accepted_keys") == 0 else "")
             rep.set_status("4", "BLOCK", "no break-glass access: SSH from here passed on %s of %s control-plane "
-                           "nodes (%s: %s). If the API stops answering, Step 4 can only be undone on a node. Fix "
-                           "it and check with just ssh-verify, or with console access to every control-plane node "
-                           "set tls_break_glass_access=console." % (
+                           "nodes (%s: %s). %sIf the API stops answering, Step 4 can only be undone on a node. Fix "
+                           "it and check with just ssh-verify (it shows the keys the nodes accept and which of "
+                           "yours match), or with console access to every control-plane node set "
+                           "tls_break_glass_access=console." % (
                                ssh.get("passed", 0), ssh.get("total", len(cps)), first.get("name") or "no node",
-                               str(first.get("text") or "no answer")[:300]), code="break_glass")
+                               str(first.get("text") or "no answer")[:300], no_key), code="break_glass")
         if local_backup:
             rep.passed("verified etcd backup from the last 24h: %s" % local_backup)
         elif node_facts and node_facts.get("backup"):

@@ -89,6 +89,14 @@ jobs:
           ln -sfn ../../.ansible/collections/ansible_collections/kubernetes collections/ansible_collections/kubernetes
           cd collections/ansible_collections/v1k0d3n/ocp_pqc_remediate
           ../../../../.venv/bin/ansible-test sanity --venv --python ${{ matrix.python }}
+      - name: Companion project is in step
+        if: matrix.name == 'latest'
+        # The branch of the same name when there is one, otherwise main.
+        run: |
+          url=https://github.com/v1k0d3n/ansible-ocp-pqc-compliance.git
+          git clone --quiet --depth 1 --branch "${GITHUB_HEAD_REF:-main}" "$url" "$RUNNER_TEMP/companion" 2>/dev/null \
+            || git clone --quiet --depth 1 "$url" "$RUNNER_TEMP/companion"
+          .venv/bin/python scripts/check-companion.py --require "$RUNNER_TEMP/companion"
       - name: Lint
         if: matrix.name == 'latest'
         run: |

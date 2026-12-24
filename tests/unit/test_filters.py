@@ -14,7 +14,7 @@ def test_filters_are_registered():
     names = (set(etcd_backup.FilterModule().filters()) | set(access_check.FilterModule().filters())
              | set(tls.FilterModule().filters()))
     assert names == {"etcd_backup_plan", "etcd_backup_space", "etcd_backup_sums", "etcd_backup_command",
-                     "access_check_line", "tls_machineconfig_names", "tls_raw", "tls_preflight_requests",
+                     "access_check_line", "access_check_login_problem", "tls_machineconfig_names", "tls_raw", "tls_preflight_requests",
                      "tls_preflight", "tls_node_facts", "tls_recent_backup", "tls_dry_run_answers", "tls_gate",
                      "tls_change", "tls_step_object", "tls_backup_state", "tls_object_unchanged", "tls_wait_seconds",
                      "tls_saved_backups", "tls_latest_backup", "tls_rollback_plan", "tls_rollback_check",
@@ -110,3 +110,21 @@ def test_tls_change_filter_reads_the_registered_loop():
     with pytest.raises(AnsibleFilterError, match="the read of pools failed"):
         TLS["tls_change"](pf, gate, PARAMS, [read("target", []), read("pools", [], failed=True)], "")
     assert TLS["tls_wait_seconds"](2, "pool", 0) == 6000 and TLS["tls_test_node"]([]) == ""
+
+
+@pytest.mark.parametrize("msg, expect", [
+    ('Failed to create object: {"kind":"Status","message":"Unauthorized","reason":"Unauthorized","code":401}',
+     "not logged in to the cluster, or the login has expired (401 Unauthorized)"),
+    ("Exception '401\nReason: Unauthorized\nHTTP response headers: HTTPHeaderDict({'Audit-Id': 'x'})", "401 Unauthorized"),
+    ("Could not create API client: Invalid kube-config file. No configuration found.", "No cluster login was found"),
+    ("HTTPSConnectionPool(host='api.example.com', port=6443): Max retries exceeded", "did not answer"),
+    ("[Errno 61] Connection refused", "did not answer"),
+    ("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate", "could not be verified"),
+    ("something new happened.", "cannot be used: something new happened."),
+    (None, "cannot be used: no response."),
+])
+def test_login_problem_is_one_sentence_without_a_traceback(msg, expect):
+    from ansible_collections.v1k0d3n.ocp_pqc_remediate.plugins.filter import access_check
+    text = access_check.access_check_login_problem({"msg": msg} if msg else None)
+    assert expect in text and "\n" not in text and "HTTPHeaderDict" not in text and "Traceback" not in text
+    assert len(text) < 360

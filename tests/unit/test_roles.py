@@ -68,3 +68,25 @@ def test_every_condition_is_a_boolean():
             if term not in BOOLEAN_VALUES and not BOOLEAN_EXPRESSION.search(term):
                 bad.append("%s: %s" % (where, cond))
     assert not bad, bad
+
+
+def test_every_playbook_checks_the_login_first():
+    """An expired login must be one clear line, not a traceback from the
+    first read. tls_break_glass.yml is the exception: it must also work
+    without the API, and its own read says how."""
+    root = ROLES.parents[4]
+    playbooks = sorted(p for p in root.glob("*.yml") if p.name not in ("companion.yml",))
+    assert len(playbooks) >= 8
+    missing = []
+    for path in playbooks:
+        play = yaml.safe_load(path.read_text())[0]
+        first_role = (play.get("roles") or [{}])[0].get("role", "")
+        pre = play.get("pre_tasks") or []
+        login = any((t.get("ansible.builtin.include_role") or {}).get("tasks_from") == "login" and
+                    (t.get("ansible.builtin.include_role") or {}).get("name", "").endswith(".access_check") for t in pre)
+        if not login and not first_role.endswith(".access_check") and path.name != "tls_break_glass.yml":
+            missing.append(path.name)
+    assert not missing, missing
+    read = next(t for t in tasks_of(yaml.safe_load((ROLES / "tls/tasks/break_glass.yml").read_text()))
+                if t.get("name") == "Read the cluster (read-only)")
+    assert read["failed_when"] is False
