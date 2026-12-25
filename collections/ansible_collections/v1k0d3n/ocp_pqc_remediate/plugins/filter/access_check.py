@@ -31,10 +31,27 @@ def access_check_line(item):
         item["verb"], res, ns, item.get("why", ""), item["verb"], res, ns)
 
 
+def _crash_cause(result):
+    """What made a module crash, from its output: the API status when there
+    is one ("401 Reason: Unauthorized"), else the last line. Not the whole
+    traceback: its line numbers would be read as status codes."""
+    out = "\n".join(str(result.get(key) or "") for key in ("module_stderr", "module_stdout", "exception"))
+    api = re.search(r"\((\d{3})\)\s+Reason: ([^\n]+)", out)
+    if api:
+        return "%s Reason: %s" % (api.group(1), api.group(2).strip())
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    return lines[-1] if lines else "the module failed and printed nothing"
+
+
 def access_check_login_problem(result):
     """One sentence on why the SelfSubjectReview failed, from the registered
     result. No traceback, no response headers."""
-    text = " ".join(str((result or {}).get("msg") or "no response").split())
+    result = result or {}
+    text = str(result.get("msg") or "no response")
+    # A module that crashed says only "MODULE FAILURE": the cause is in its output.
+    if "MODULE FAILURE" in text:
+        text = _crash_cause(result)
+    text = " ".join(text.split())
     # The API answers with a JSON Status: keep its message, drop the rest.
     status = re.search(r'"message":"((?:[^"\\]|\\.)*)"', text)
     if status:

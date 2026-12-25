@@ -10,7 +10,7 @@ the cluster, so it needs cluster-admin. Every playbook that changes the
 cluster shows its plan and asks first. The checks leave nothing changed:
 some start one temporary helper pod and remove it.
 
-Version 0.4.1: etcd backup, and the TLS 1.3 change with preflight, apply,
+Version 0.4.2: etcd backup, and the TLS 1.3 change with preflight, apply,
 verify and rollback. It is not 1.0 yet: run it on a test cluster first.
 Tested live on OpenShift 4.22. Who it is for and what to expect:
 [docs/GUIDE.md](docs/GUIDE.md).
