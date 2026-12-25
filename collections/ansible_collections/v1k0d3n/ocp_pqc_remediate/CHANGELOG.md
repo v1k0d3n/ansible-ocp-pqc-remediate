@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2
+
+- Fixed: when the cluster rejects the login and the `kubernetes.core`
+  module crashes instead of failing cleanly, the access check now names the
+  cause ("You are not logged in to the cluster, or the login has expired
+  (401 Unauthorized).") instead of "MODULE FAILURE See stdout/stderr". Seen
+  in AAP 2.7 with a rejected token, in ansible-ocp-pqc-compliance, which
+  shares the wording and gets the same fix in 0.4.0.
+
 ## 0.4.1
 
 Documentation corrected after a line-by-line review against the code. No

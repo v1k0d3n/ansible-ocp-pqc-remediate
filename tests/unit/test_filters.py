@@ -132,3 +132,42 @@ def test_login_problem_is_one_sentence_without_a_traceback(msg, expect):
     text = access_check.access_check_login_problem({"msg": msg} if msg else None)
     assert expect in text and "\n" not in text and "HTTPHeaderDict" not in text and '"kind"' not in text and "Traceback" not in text
     assert len(text) < 360
+
+
+# What kubernetes.core prints when the module itself crashes on an API
+# answer. Seen in AAP 2.7 (kubernetes client 29) with a rejected token: the
+# registered result says only "MODULE FAILURE" and the cause is in stderr.
+CRASH_401 = """Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/site-packages/kubernetes/dynamic/client.py", line 270, in request
+    api_response = self.client.call_api(
+  File "/usr/local/lib/python3.12/site-packages/kubernetes/client/api_client.py", line 401, in call_api
+    return self.__call_api(resource_path, method,
+  File "/usr/local/lib/python3.12/site-packages/kubernetes/client/rest.py", line 238, in request
+    raise ApiException(http_resp=r)
+kubernetes.client.exceptions.ApiException: (401)
+Reason: Unauthorized
+HTTP response headers: HTTPHeaderDict({'Audit-Id': 'x', 'Content-Type': 'application/json'})
+HTTP response body: b'{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"Unauthorized","reason":"Unauthorized","code":401}\\n'
+"""
+CRASH_OTHER = """Traceback (most recent call last):
+  File "/usr/local/lib/python3.12/site-packages/kubernetes/client/api_client.py", line 401, in call_api
+    return self.__call_api(resource_path, method,
+ValueError: something broke in the client
+"""
+
+
+@pytest.mark.parametrize("result, expect, absent", [
+    ({"msg": "MODULE FAILURE\nSee stdout/stderr for the exact error", "module_stderr": CRASH_401, "rc": 1},
+     "You are not logged in to the cluster, or the login has expired (401 Unauthorized).", "MODULE FAILURE"),
+    ({"msg": "MODULE FAILURE\nSee stdout/stderr for the exact error", "exception": CRASH_401.replace("(401)", "(403)").replace("Unauthorized", "Forbidden")},
+     "The cluster API cannot be used: 403 Reason: Forbidden.", "MODULE FAILURE"),
+    # A line number 401 in a traceback is not a 401 from the API.
+    ({"msg": "MODULE FAILURE\nSee stdout/stderr for the exact error", "module_stderr": CRASH_OTHER},
+     "The cluster API cannot be used: ValueError: something broke in the client.", "401 Unauthorized"),
+    ({"msg": "MODULE FAILURE\nSee stdout/stderr for the exact error"},
+     "The cluster API cannot be used: the module failed and printed nothing.", "MODULE FAILURE"),
+])
+def test_a_crashed_module_is_explained_by_its_cause_not_by_module_failure(result, expect, absent):
+    text = access_check.access_check_login_problem(result)
+    assert text == expect
+    assert absent not in text and "Traceback" not in text and "HTTPHeaderDict" not in text and "\n" not in text
